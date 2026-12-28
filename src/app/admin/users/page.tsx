@@ -4,6 +4,8 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   Edit3,
+  Eye,
+  EyeOff,
   KeyRound,
   Mail,
   Plus,
@@ -42,6 +44,7 @@ interface OwnerFormState {
   pharmacyId: string;
   phone: string;
   password: string;
+  confirmPassword: string;
 }
 
 function PharmacyOwnersContent() {
@@ -52,7 +55,6 @@ function PharmacyOwnersContent() {
     pharmacies,
     isRealSuperAdmin,
     logAction,
-    refreshWorkspace,
     dataRevision,
   } = useWorkspace();
 
@@ -69,9 +71,12 @@ function PharmacyOwnersContent() {
     pharmacyId: '',
     phone: '',
     password: '',
+    confirmPassword: '',
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
   const [resettingPw, setResettingPw] = useState(false);
@@ -89,11 +94,25 @@ function PharmacyOwnersContent() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setOwners(await repositories.users.listOwners());
+      if (session?.provider === 'supabase') {
+        const res = await fetch('/api/admin/owners');
+        const body = (await res.json().catch(() => ({}))) as {
+          owners?: UserAccount[];
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Unable to load pharmacy owners.');
+        }
+        setOwners(body.owners ?? []);
+      } else {
+        setOwners(await repositories.users.listOwners());
+      }
+    } catch (err) {
+      toast.error('Load failed', err instanceof Error ? err.message : 'Unable to load owners.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [session?.provider, toast]);
 
   useEffect(() => {
     load();
@@ -137,8 +156,11 @@ function PharmacyOwnersContent() {
       pharmacyId: availablePharmaciesForCreate[0]?.id ?? '',
       phone: '',
       password: '',
+      confirmPassword: '',
     });
     setErrors({});
+    setShowPassword(false);
+    setShowConfirmPassword(false);
     setModalOpen(true);
   };
 
@@ -150,6 +172,7 @@ function PharmacyOwnersContent() {
       pharmacyId: owner.pharmacyId ?? '',
       phone: owner.phone ?? '',
       password: '',
+      confirmPassword: '',
     });
     setErrors({});
     setModalOpen(true);
@@ -160,8 +183,14 @@ function PharmacyOwnersContent() {
     if (!isRealSuperAdmin) return;
 
     const parsed = validateOwnerAccountInput(form, !editing);
-    if (!parsed.success) {
-      setErrors(parsed.errors);
+    const nextErrors: Record<string, string> = parsed.success ? {} : { ...parsed.errors };
+
+    if (!editing && form.confirmPassword !== form.password) {
+      nextErrors.confirmPassword = 'Passwords do not match.';
+    }
+
+    if (Object.keys(nextErrors).length > 0 || !parsed.success) {
+      setErrors(nextErrors);
       return;
     }
 
@@ -239,6 +268,32 @@ function PharmacyOwnersContent() {
           });
           toast.success('Owner account updated', updated.fullName);
         }
+      } else if (session?.provider === 'supabase') {
+        const response = await fetch('/api/admin/owners', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: parsed.data.fullName,
+            email: parsed.data.email,
+            phone: parsed.data.phone ?? '',
+            pharmacyId: parsed.data.pharmacyId,
+            password: form.password,
+            confirmPassword: form.confirmPassword,
+          }),
+        });
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          phoneColumnMissing?: boolean;
+        };
+        if (!response.ok) {
+          throw new Error(payload.error || 'Failed to create owner account.');
+        }
+        toast.success(
+          'Pharmacy owner created',
+          payload.phoneColumnMissing
+            ? 'Account created. Apply the profiles.phone migration to save phone numbers.'
+            : `${parsed.data.email} can now sign in with the assigned initial password.`,
+        );
       } else {
         const created = await repositories.users.createOwner({
           fullName: parsed.data.fullName,
@@ -274,7 +329,6 @@ function PharmacyOwnersContent() {
       }
       setModalOpen(false);
       await load();
-      await refreshWorkspace();
     } catch (err) {
       toast.error('Save failed', err instanceof Error ? err.message : 'Error');
     } finally {
@@ -351,7 +405,6 @@ function PharmacyOwnersContent() {
       setDeleteTarget(null);
       setDeleteConfirmed(false);
       await load();
-      await refreshWorkspace();
     } catch (err) {
       toast.error(
         'Delete failed',
@@ -418,7 +471,6 @@ function PharmacyOwnersContent() {
       );
       setStatusAction(null);
       await load();
-      await refreshWorkspace();
     } catch (err) {
       toast.error(
         'Cannot update status',
@@ -430,7 +482,7 @@ function PharmacyOwnersContent() {
     }
   };
 
-  if (loading) return <LoadingState label="Loading pharmacy owners..." />;
+  if (loading && owners.length === 0) return <LoadingState label="Loading pharmacy owners..." />;
 
   const statusTone = (status: UserStatus) => {
     switch (status) {
@@ -657,7 +709,7 @@ function PharmacyOwnersContent() {
         subtitle={
           editing
             ? `Update details or assigned pharmacy for ${editing.fullName}.`
-            : 'Assign a pharmacy and set an initial password (stored strictly as a salted hash).'
+            : 'Manually provision an owner account with email and initial password. No email invitation required.'
         }
         footer={
           <>
@@ -729,29 +781,77 @@ function PharmacyOwnersContent() {
               })}
             </Select>
           </Field>
-          <Field label="Phone number" error={errors.phone}>
+          <Field label="Phone number (optional)" error={errors.phone}>
             <Input
               value={form.phone}
               onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
-              placeholder="+91 90000 00000"
+              placeholder="Optional"
             />
           </Field>
           {!editing && (
-            <Field
-              label="Initial password"
-              error={errors.password}
-              hint="Minimum 8 characters"
-              required
-              className="sm:col-span-2"
-            >
-              <Input
-                type="password"
-                autoComplete="new-password"
-                value={form.password}
-                onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-                placeholder="Enter initial password"
-              />
-            </Field>
+            <>
+              <Field
+                label="Initial password"
+                error={errors.password}
+                hint="Minimum 8 characters"
+                required
+              >
+                <div className="relative">
+                  <Input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    className="pr-11"
+                    value={form.password}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, password: e.target.value }));
+                      if (errors.password) setErrors((prev) => ({ ...prev, password: '' }));
+                    }}
+                    placeholder="Enter initial password"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Hide initial password' : 'Show initial password'}
+                    aria-pressed={showPassword}
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-[#123b33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </Field>
+              <Field
+                label="Confirm password"
+                error={errors.confirmPassword}
+                required
+              >
+                <div className="relative">
+                  <Input
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    className="pr-11"
+                    value={form.confirmPassword}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, confirmPassword: e.target.value }));
+                      if (errors.confirmPassword) {
+                        setErrors((prev) => ({ ...prev, confirmPassword: '' }));
+                      }
+                    }}
+                    placeholder="Re-enter initial password"
+                  />
+                  <button
+                    type="button"
+                    aria-label={
+                      showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
+                    }
+                    aria-pressed={showConfirmPassword}
+                    onClick={() => setShowConfirmPassword((v) => !v)}
+                    className="absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-[#123b33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                  >
+                    {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </Field>
+            </>
           )}
         </form>
       </Modal>

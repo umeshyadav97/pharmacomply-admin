@@ -1,12 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
   CheckCircle2,
   ExternalLink,
+  RefreshCw,
   ShieldAlert,
   Users,
   XCircle,
@@ -14,12 +15,12 @@ import {
 import { AnimatedNumber } from '@/components/animated-number';
 import { useWorkspace } from '@/components/auth-provider';
 import { PermissionGuard } from '@/components/permission-guard';
+import { useToast } from '@/components/toast-provider';
 import {
   Badge,
   Btn,
   Card,
   EmptyState,
-  ErrorBanner,
   LoadingState,
   Modal,
   Select,
@@ -290,10 +291,13 @@ function formatPct(value: number): string {
 }
 
 function ReportsContent() {
+  const toast = useToast();
   const { session, pharmacies: localPharmacies, setActivePharmacyId, dataRevision } = useWorkspace();
+  const localPharmaciesRef = useRef(localPharmacies);
+  localPharmaciesRef.current = localPharmacies;
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [dataSource, setDataSource] = useState<'supabase' | 'local'>('local');
 
   const [reportPharmacies, setReportPharmacies] = useState<ReportPharmacy[]>([]);
@@ -307,7 +311,7 @@ function ReportsContent() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setLoadFailed(false);
     try {
       if (session?.provider === 'supabase') {
         const res = await fetch('/api/admin/reports');
@@ -329,16 +333,17 @@ function ReportsContent() {
         setPharmacists(body.pharmacists ?? []);
         setOwners(body.owners ?? []);
       } else {
+        const currentPharmacies = localPharmaciesRef.current;
         const [meds, ownersList, licenseLists, pharmacistLists] = await Promise.all([
           repositories.medicines.listAll(),
           repositories.users.listOwners(),
-          Promise.all(localPharmacies.map((p) => repositories.licenses.listByPharmacy(p.id))),
-          Promise.all(localPharmacies.map((p) => repositories.pharmacists.listByPharmacy(p.id))),
+          Promise.all(currentPharmacies.map((p) => repositories.licenses.listByPharmacy(p.id))),
+          Promise.all(currentPharmacies.map((p) => repositories.pharmacists.listByPharmacy(p.id))),
         ]);
 
         setDataSource('local');
         setReportPharmacies(
-          localPharmacies.map((p) => ({
+          currentPharmacies.map((p) => ({
             id: p.id,
             name: p.name,
             slug: p.slug,
@@ -400,11 +405,13 @@ function ReportsContent() {
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load analytics.');
+      const msg = err instanceof Error ? err.message : 'Unable to load analytics.';
+      setLoadFailed(true);
+      toast.error('Reports could not be loaded', msg);
     } finally {
       setLoading(false);
     }
-  }, [session?.provider, localPharmacies]);
+  }, [session?.provider, toast]);
 
   useEffect(() => {
     load();
@@ -551,7 +558,7 @@ function ReportsContent() {
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  if (loading) return <LoadingState label="Computing reports..." />;
+  if (loading && reportPharmacies.length === 0) return <LoadingState label="Computing reports..." />;
 
   return (
     <>
@@ -559,9 +566,29 @@ function ReportsContent() {
         eyebrow="Super Admin"
         title="Reports & Analytics"
         desc="Actionable pharmacy inventory, profile completeness, compliance alerts, and owner account overview."
+        action={
+          loadFailed ? (
+            <Btn size="sm" secondary disabled={loading} onClick={() => void load()}>
+              <RefreshCw size={14} /> {loading ? 'Retrying...' : 'Retry'}
+            </Btn>
+          ) : undefined
+        }
       />
 
-      {error && <ErrorBanner message={error} onRetry={load} />}
+      {loadFailed && reportPharmacies.length === 0 && (
+        <Card className="mb-5">
+          <EmptyState
+            icon={<AlertTriangle size={24} />}
+            title="Reports unavailable"
+            description="Could not load analytics data right now. Use Retry to try again manually."
+            action={
+              <Btn size="sm" secondary disabled={loading} onClick={() => void load()}>
+                <RefreshCw size={14} /> {loading ? 'Retrying...' : 'Retry'}
+              </Btn>
+            }
+          />
+        </Card>
+      )}
 
       {/* 4 Top Summary Cards */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

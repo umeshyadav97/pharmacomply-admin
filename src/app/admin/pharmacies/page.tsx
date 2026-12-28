@@ -231,7 +231,6 @@ function PharmaciesContent() {
       }
       setModalOpen(false);
       await refreshWorkspace();
-      await load();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to save pharmacy.';
       if (message.toLowerCase().includes('slug')) {

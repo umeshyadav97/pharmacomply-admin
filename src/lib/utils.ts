@@ -108,10 +108,61 @@ export function formatDateTime(iso?: string | null): string {
   });
 }
 
-export function daysUntil(dateString?: string | null): number | null {
+/**
+ * Parses a `YYYY-MM-DD` string strictly as a local calendar date (no UTC timezone shift).
+ * Returns null if missing or invalid — never substitutes today's date.
+ */
+function parseDateLocal(dateString?: string | null): Date | null {
   if (!dateString) return null;
-  const target = new Date(dateString);
-  if (Number.isNaN(target.getTime())) return null;
+  const trimmed = dateString.trim();
+  const isoDateMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (isoDateMatch) {
+    const year = Number(isoDateMatch[1]);
+    const month = Number(isoDateMatch[2]);
+    const day = Number(isoDateMatch[3]);
+    const local = new Date(year, month - 1, day);
+    if (
+      local.getFullYear() === year &&
+      local.getMonth() === month - 1 &&
+      local.getDate() === day
+    ) {
+      return local;
+    }
+    return null;
+  }
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
+ * Normalizes a saved DB date or timestamp to `YYYY-MM-DD` for HTML `<input type="date" />`.
+ */
+export function toDateInputValue(dateString?: string | null): string {
+  if (!dateString) return '';
+  const local = parseDateLocal(dateString);
+  if (!local) return '';
+  const y = String(local.getFullYear()).padStart(4, '0');
+  const m = String(local.getMonth() + 1).padStart(2, '0');
+  const d = String(local.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Formats a saved date strictly as `DD-MM-YYYY` without timezone shifts.
+ */
+export function formatDateDMY(dateString?: string | null): string {
+  if (!dateString) return 'Not provided';
+  const local = parseDateLocal(dateString);
+  if (!local) return 'Not provided';
+  const d = String(local.getDate()).padStart(2, '0');
+  const m = String(local.getMonth() + 1).padStart(2, '0');
+  const y = String(local.getFullYear()).padStart(4, '0');
+  return `${d}-${m}-${y}`;
+}
+
+export function daysUntil(dateString?: string | null): number | null {
+  const target = parseDateLocal(dateString);
+  if (!target) return null;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   target.setHours(0, 0, 0, 0);

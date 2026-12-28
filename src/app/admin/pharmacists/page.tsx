@@ -34,10 +34,11 @@ import { repositories } from '@/lib/repositories';
 import { DocumentAttachment, Pharmacist } from '@/lib/types';
 import {
   daysUntil,
-  formatDate,
+  formatDateDMY,
   formatFileSize,
   getLicenseStatus,
   readFileAsDataUrl,
+  toDateInputValue,
 } from '@/lib/utils';
 import { validatePharmacistInput } from '@/lib/validation/schemas';
 
@@ -63,8 +64,15 @@ const emptyForm: PharmacistForm = {
 
 function PharmacistsContent() {
   const toast = useToast();
-  const { activePharmacy, activePharmacyId, can, isRealSuperAdmin, logAction, dataRevision } =
-    useWorkspace();
+  const {
+    session,
+    activePharmacy,
+    activePharmacyId,
+    can,
+    isRealSuperAdmin,
+    logAction,
+    dataRevision,
+  } = useWorkspace();
   const canManage = can('pharmacists.manage');
 
   const [loading, setLoading] = useState(true);
@@ -119,7 +127,7 @@ function PharmacistsContent() {
       qualification: p.qualification,
       phone: p.phone,
       email: p.email,
-      registrationValidUntil: p.registrationValidUntil,
+      registrationValidUntil: toDateInputValue(p.registrationValidUntil),
       isPrimary: p.isPrimary,
     });
     setPhoto(p.photo ?? null);
@@ -173,7 +181,9 @@ function PharmacistsContent() {
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (!activePharmacyId || !canManage) return;
-    const parsed = validatePharmacistInput(form);
+    const parsed = validatePharmacistInput(form, {
+      allowMissingContactFields: session?.provider === 'supabase',
+    });
     if (!parsed.success) {
       setErrors(parsed.errors);
       return;
@@ -181,37 +191,79 @@ function PharmacistsContent() {
     setErrors({});
     setSaving(true);
     try {
+      const isSupa = session?.provider === 'supabase';
+      let savedRecord: Pharmacist;
       if (editing) {
-        const updated = await repositories.pharmacists.update(
+        savedRecord = await repositories.pharmacists.update(
           editing.id,
           { ...parsed.data, photo, document },
           expectedPharmacyId,
         );
-        await logAction({
-          pharmacyId: activePharmacyId,
-          action: 'pharmacist.updated',
-          module: 'pharmacists',
-          entityType: 'pharmacist',
-          entityId: updated.id,
-          summary: `Updated pharmacist "${updated.fullName}" (${updated.registrationNumber}).`,
-        });
-        toast.success('Pharmacist updated', updated.fullName);
+        if (!isSupa) {
+          await logAction({
+            pharmacyId: activePharmacyId,
+            action: 'pharmacist.updated',
+            module: 'pharmacists',
+            entityType: 'pharmacist',
+            entityId: savedRecord.id,
+            summary: `Updated pharmacist "${savedRecord.fullName}" (${savedRecord.registrationNumber}).`,
+          });
+        }
       } else {
-        const created = await repositories.pharmacists.create({
+        savedRecord = await repositories.pharmacists.create({
           pharmacyId: activePharmacyId,
           ...parsed.data,
           photo,
           document,
         });
-        await logAction({
-          pharmacyId: activePharmacyId,
-          action: 'pharmacist.created',
-          module: 'pharmacists',
-          entityType: 'pharmacist',
-          entityId: created.id,
-          summary: `Added pharmacist "${created.fullName}" (${created.registrationNumber}).`,
-        });
-        toast.success('Pharmacist added', created.fullName);
+        if (!isSupa) {
+          await logAction({
+            pharmacyId: activePharmacyId,
+            action: 'pharmacist.created',
+            module: 'pharmacists',
+            entityType: 'pharmacist',
+            entityId: savedRecord.id,
+            summary: `Added pharmacist "${savedRecord.fullName}" (${savedRecord.registrationNumber}).`,
+          });
+        }
+      }
+
+      const unsaved: string[] = [];
+      if (isSupa) {
+        if (parsed.data.phone?.trim() && savedRecord.phone !== parsed.data.phone.trim()) {
+          unsaved.push('phone (column missing in public.pharmacists)');
+        }
+        if (
+          parsed.data.email?.trim() &&
+          savedRecord.email.toLowerCase() !== parsed.data.email.trim().toLowerCase()
+        ) {
+          unsaved.push('email (column missing in public.pharmacists)');
+        }
+        if (
+          parsed.data.registrationValidUntil?.trim() &&
+          toDateInputValue(savedRecord.registrationValidUntil) !==
+            parsed.data.registrationValidUntil.trim()
+        ) {
+          unsaved.push('registration validity date (column missing in public.pharmacists)');
+        }
+        if (photo?.dataUrl && photo.dataUrl !== editing?.photo?.dataUrl) {
+          unsaved.push('photograph upload (Storage bucket not configured)');
+        }
+        if (document?.dataUrl && document.dataUrl !== editing?.document?.dataUrl) {
+          unsaved.push('certificate upload (Storage bucket not configured)');
+        }
+      }
+
+      if (unsaved.length > 0) {
+        toast.warning(
+          editing ? 'Supported pharmacist fields updated' : 'Pharmacist created (partial)',
+          `Not persisted in Supabase yet: ${unsaved.join(', ')}.`,
+        );
+      } else {
+        toast.success(
+          editing ? 'Pharmacist updated' : 'Pharmacist added',
+          savedRecord.fullName,
+        );
       }
       setModalOpen(false);
       await load();
@@ -224,17 +276,23 @@ function PharmacistsContent() {
 
   const makePrimary = async (p: Pharmacist) => {
     if (!canManage || !activePharmacyId || p.isPrimary) return;
-    await repositories.pharmacists.update(p.id, { isPrimary: true }, expectedPharmacyId);
-    await logAction({
-      pharmacyId: activePharmacyId,
-      action: 'pharmacist.primary_changed',
-      module: 'pharmacists',
-      entityType: 'pharmacist',
-      entityId: p.id,
-      summary: `Set "${p.fullName}" as primary pharmacist.`,
-    });
-    toast.success('Primary pharmacist updated', p.fullName);
-    await load();
+    try {
+      await repositories.pharmacists.update(p.id, { isPrimary: true }, expectedPharmacyId);
+      if (session?.provider !== 'supabase') {
+        await logAction({
+          pharmacyId: activePharmacyId,
+          action: 'pharmacist.primary_changed',
+          module: 'pharmacists',
+          entityType: 'pharmacist',
+          entityId: p.id,
+          summary: `Set "${p.fullName}" as primary pharmacist.`,
+        });
+      }
+      toast.success('Primary pharmacist updated', p.fullName);
+      await load();
+    } catch (err) {
+      toast.error('Update failed', err instanceof Error ? err.message : 'Unable to update primary pharmacist.');
+    }
   };
 
   const confirmDelete = async () => {
@@ -242,14 +300,16 @@ function PharmacistsContent() {
     setDeleting(true);
     try {
       await repositories.pharmacists.delete(deleteTarget.id, expectedPharmacyId);
-      await logAction({
-        pharmacyId: activePharmacyId,
-        action: 'pharmacist.removed',
-        module: 'pharmacists',
-        entityType: 'pharmacist',
-        entityId: deleteTarget.id,
-        summary: `Removed pharmacist "${deleteTarget.fullName}".`,
-      });
+      if (session?.provider !== 'supabase') {
+        await logAction({
+          pharmacyId: activePharmacyId,
+          action: 'pharmacist.removed',
+          module: 'pharmacists',
+          entityType: 'pharmacist',
+          entityId: deleteTarget.id,
+          summary: `Removed pharmacist "${deleteTarget.fullName}".`,
+        });
+      }
       toast.success('Pharmacist removed', deleteTarget.fullName);
       setDeleteTarget(null);
       await load();
@@ -372,16 +432,28 @@ function PharmacistsContent() {
                   <dl className="mt-4 grid gap-2 rounded-xl bg-[#f7faf8] p-3.5 text-xs sm:grid-cols-2">
                     <div>
                       <dt className="text-slate-400">Phone</dt>
-                      <dd className="mt-0.5 font-semibold text-[#123b33]">{p.phone}</dd>
+                      <dd className="mt-0.5 font-semibold text-[#123b33]">
+                        {p.phone?.trim() || (
+                          <span className="font-normal text-slate-400">Not provided</span>
+                        )}
+                      </dd>
                     </div>
                     <div>
                       <dt className="text-slate-400">Email</dt>
-                      <dd className="mt-0.5 truncate font-semibold text-[#123b33]">{p.email}</dd>
+                      <dd className="mt-0.5 truncate font-semibold text-[#123b33]">
+                        {p.email?.trim() || (
+                          <span className="font-normal text-slate-400">Not provided</span>
+                        )}
+                      </dd>
                     </div>
                     <div>
                       <dt className="text-slate-400">Registration valid until</dt>
                       <dd className="mt-0.5 font-semibold text-[#123b33]">
-                        {formatDate(p.registrationValidUntil)}
+                        {p.registrationValidUntil ? (
+                          formatDateDMY(p.registrationValidUntil)
+                        ) : (
+                          <span className="font-normal text-slate-400">Not provided</span>
+                        )}
                       </dd>
                     </div>
                     <div>
@@ -391,8 +463,10 @@ function PharmacistsContent() {
                           <Badge tone="rose">Expired</Badge>
                         ) : validStatus === 'expiring_soon' ? (
                           <Badge tone="amber">{days}d left</Badge>
-                        ) : (
+                        ) : validStatus === 'valid' ? (
                           <Badge tone="green">Valid</Badge>
+                        ) : (
+                          <Badge tone="slate">Not provided</Badge>
                         )}
                       </dd>
                     </div>

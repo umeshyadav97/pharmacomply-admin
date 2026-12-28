@@ -23,7 +23,6 @@ import {
   Badge,
   Btn,
   Card,
-  ErrorBanner,
   Field,
   Input,
   LoadingState,
@@ -114,13 +113,14 @@ function DashboardContent() {
       setAllMedicines(meds);
       setAllOwners(ownersList);
     } catch (err) {
-      setLoadError(
-        err instanceof Error ? err.message : "Unable to load dashboard data.",
-      );
+      const msg =
+        err instanceof Error ? err.message : "Unable to load dashboard data.";
+      setLoadError(msg);
+      toast.error("Dashboard load failed", msg);
     } finally {
       setLoading(false);
     }
-  }, [isPlatformView, activePharmacyId]);
+  }, [isPlatformView, activePharmacyId, toast]);
 
   useEffect(() => {
     load();
@@ -663,19 +663,24 @@ function DashboardContent() {
         title={`Good morning, ${firstName}`}
         desc={`Overview for ${activePharmacy.name} (/${activePharmacy.slug}).`}
         action={
-          <Badge
-            dot
-            tone={activePharmacy.website.isPublished ? "green" : "amber"}
-            className="px-3 py-1.5"
-          >
-            {activePharmacy.website.isPublished
-              ? "Public page published"
-              : "Public page draft"}
-          </Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            {loadError && (
+              <Btn size="sm" secondary disabled={loading} onClick={() => void load()}>
+                {loading ? "Retrying..." : "Retry"}
+              </Btn>
+            )}
+            <Badge
+              dot
+              tone={activePharmacy.website.isPublished ? "green" : "amber"}
+              className="px-3 py-1.5"
+            >
+              {activePharmacy.website.isPublished
+                ? "Public page published"
+                : "Public page draft"}
+            </Badge>
+          </div>
         }
       />
-
-      {loadError && <ErrorBanner message={loadError} onRetry={load} />}
 
       {/* 1. Clickable Medicine Statistics */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

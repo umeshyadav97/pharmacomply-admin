@@ -9,7 +9,17 @@ import {
   useMemo,
   useState,
 } from 'react';
-import { authProvider } from '@/lib/auth/local-auth-provider';
+import { authProvider as localAuthProvider } from '@/lib/auth/local-auth-provider';
+import { supabaseAuthProvider } from '@/lib/auth/supabase-auth-provider';
+import {
+  isLocalDemoMode,
+  isSupabaseConfigured,
+  isSupabaseMode,
+  MISSING_SUPABASE_CONFIG_ERROR,
+} from '@/lib/supabase/config';
+
+const useSupabase = isSupabaseMode();
+const activeAuthProvider = useSupabase ? supabaseAuthProvider : localAuthProvider;
 import {
   getUserPermissions,
   hasAllPermissions,
@@ -32,6 +42,8 @@ import {
 
 interface WorkspaceContextValue {
   ready: boolean;
+  configError: string | null;
+  connectionError: string | null;
   session: AuthSession | null;
   sessionExpired: boolean;
   user: UserAccount | null;
@@ -73,6 +85,8 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [user, setUser] = useState<UserAccount | null>(null);
@@ -83,44 +97,81 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [dataRevision, setDataRevision] = useState(0);
 
   const loadWorkspace = useCallback(async () => {
-    ensureDemoDataSeeded();
-    await authProvider.ensureCredentialsSeeded();
-    const [rolesList, pharmaciesList, sessionState] = await Promise.all([
-      repositories.roles.list(),
-      repositories.pharmacies.list(),
-      authProvider.getSession(),
-    ]);
+    setConfigError(null);
+    setConnectionError(null);
 
-    setRoles(rolesList);
-    setPharmacies(pharmaciesList);
-
-    if (sessionState.expired) {
-      setSessionExpired(true);
-    }
-
-    if (sessionState.session) {
-      const liveUser = await repositories.users.getById(sessionState.session.userId);
-      setSession(sessionState.session);
-      setUser(liveUser);
-    } else {
+    // Strictly never fall back to local demo data when Supabase mode is active.
+    if (useSupabase && !isSupabaseConfigured()) {
+      setConfigError(MISSING_SUPABASE_CONFIG_ERROR);
       setSession(null);
       setUser(null);
-      setPreviewRoleId(null);
+      setPharmacies([]);
+      setReady(true);
+      return;
     }
 
-    setDataRevision((n) => n + 1);
-    setReady(true);
+    if (!useSupabase && isLocalDemoMode()) {
+      ensureDemoDataSeeded();
+      await activeAuthProvider.ensureCredentialsSeeded();
+    }
+
+    try {
+      const sessionState = await activeAuthProvider.getSession();
+
+      if (sessionState.expired) {
+        setSessionExpired(true);
+      }
+
+      if (sessionState.session) {
+        const [rolesList, pharmaciesList, liveUser] = await Promise.all([
+          repositories.roles.list(),
+          repositories.pharmacies.list(),
+          repositories.users.getById(sessionState.session.userId),
+        ]);
+        setRoles(rolesList);
+        setPharmacies(pharmaciesList);
+        setSession(sessionState.session);
+        setUser(
+          liveUser ?? {
+            id: sessionState.session.userId,
+            fullName: sessionState.session.fullName,
+            email: sessionState.session.email,
+            roleId: sessionState.session.roleId,
+            pharmacyId: sessionState.session.pharmacyId,
+            status: 'active',
+            createdAt: sessionState.session.issuedAt,
+            updatedAt: sessionState.session.issuedAt,
+          },
+        );
+      } else {
+        const rolesList = await repositories.roles.list();
+        setRoles(rolesList);
+        setPharmacies([]);
+        setSession(null);
+        setUser(null);
+        setPreviewRoleId(null);
+      }
+    } catch (err) {
+      setConnectionError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to connect to Supabase database.',
+      );
+    } finally {
+      setDataRevision((n) => n + 1);
+      setReady(true);
+    }
   }, []);
 
   useEffect(() => {
     loadWorkspace();
   }, [loadWorkspace]);
 
-  // Periodically check local session expiry while tab stays open.
+  // Periodically check session expiry while tab stays open.
   useEffect(() => {
     if (!session) return;
     const interval = setInterval(async () => {
-      const state = await authProvider.getSession();
+      const state = await activeAuthProvider.getSession();
       if (state.expired) {
         setSession(null);
         setUser(null);
@@ -174,40 +225,58 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(
     async (email: string, password: string) => {
-      ensureDemoDataSeeded();
-      const result = await authProvider.login({ email, password });
+      if (useSupabase && !isSupabaseConfigured()) {
+        return { success: false, error: MISSING_SUPABASE_CONFIG_ERROR };
+      }
+      if (!useSupabase && isLocalDemoMode()) {
+        ensureDemoDataSeeded();
+      }
+      const result = await activeAuthProvider.login({ email, password });
       if (!result.success || !result.session || !result.user) {
         return { success: false, error: result.error ?? 'Sign in failed.' };
       }
 
+      setConnectionError(null);
       setSessionExpired(false);
       setPreviewRoleId(null);
       setRequestedPharmacyId(result.user.pharmacyId);
       setSession(result.session);
       setUser(result.user);
 
-      const [rolesList, pharmaciesList] = await Promise.all([
-        repositories.roles.list(),
-        repositories.pharmacies.list(),
-      ]);
-      setRoles(rolesList);
-      setPharmacies(pharmaciesList);
+      try {
+        const [rolesList, pharmaciesList] = await Promise.all([
+          repositories.roles.list(),
+          repositories.pharmacies.list(),
+        ]);
+        setRoles(rolesList);
+        setPharmacies(pharmaciesList);
 
-      const actorRole = rolesList.find((r) => r.id === result.user!.roleId)?.name ?? result.user.roleId;
-      await repositories.audit.log({
-        pharmacyId: result.user.pharmacyId,
-        actor: {
-          id: result.user.id,
-          name: result.user.fullName,
-          email: result.user.email,
-          role: actorRole,
-        },
-        action: 'auth.login',
-        module: 'auth',
-        entityType: 'session',
-        entityId: result.user.id,
-        summary: `${result.user.fullName} signed in.`,
-      });
+        if (!useSupabase) {
+          const actorRole =
+            rolesList.find((r) => r.id === result.user!.roleId)?.name ?? result.user.roleId;
+          await repositories.audit.log({
+            pharmacyId: result.user.pharmacyId,
+            actor: {
+              id: result.user.id,
+              name: result.user.fullName,
+              email: result.user.email,
+              role: actorRole,
+            },
+            action: 'auth.login',
+            module: 'auth',
+            entityType: 'session',
+            entityId: result.user.id,
+            summary: `${result.user.fullName} signed in.`,
+          });
+        } else {
+          // Record authenticated login event server-side into `public.audit_logs`.
+          void fetch('/api/admin/audit/login', { method: 'POST' }).catch(() => {});
+        }
+      } catch (err) {
+        setConnectionError(
+          err instanceof Error ? err.message : 'Unable to load workspace from Supabase.',
+        );
+      }
 
       setDataRevision((n) => n + 1);
       return { success: true };
@@ -216,7 +285,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    if (user) {
+    if (user && !useSupabase) {
       await repositories.audit.log({
         pharmacyId: user.pharmacyId,
         actor: {
@@ -232,9 +301,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         summary: `${user.fullName} signed out.`,
       });
     }
-    await authProvider.logout();
+    await activeAuthProvider.logout();
     setSession(null);
     setUser(null);
+    setPharmacies([]);
     setPreviewRoleId(null);
     setRequestedPharmacyId(null);
     setDataRevision((n) => n + 1);
@@ -292,8 +362,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const resetAllDemoData = useCallback(
     async (preserveSession = true) => {
+      if (useSupabase) return;
       resetDemoData({ preserveSession });
-      await authProvider.ensureCredentialsSeeded();
+      await activeAuthProvider.ensureCredentialsSeeded();
       setPreviewRoleId(null);
       await loadWorkspace();
     },
@@ -305,6 +376,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       ready,
+      configError,
+      connectionError,
       session,
       sessionExpired,
       user,
@@ -334,6 +407,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }),
     [
       ready,
+      configError,
+      connectionError,
       session,
       sessionExpired,
       user,

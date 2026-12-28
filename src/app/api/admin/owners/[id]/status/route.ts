@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { enforceSameOrigin } from '@/lib/security';
 import { requireSuperAdmin, writeServerAuditLog } from '@/lib/supabase/server';
 
 export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const originCheck = enforceSameOrigin(request);
+  if (!originCheck.ok) {
+    return NextResponse.json({ error: originCheck.error }, { status: originCheck.status });
+  }
+
   const auth = await requireSuperAdmin();
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -47,14 +53,13 @@ export async function PATCH(
 
   const { data: target, error: fetchError } = await auth.admin
     .from('profiles')
-    .select('id, full_name, role, pharmacy_id, is_active')
+    .select('id, full_name, role, pharmacy_id')
     .eq('id', id)
     .single<{
       id: string;
-      full_name: string;
+      full_name: string | null;
       role: 'super_admin' | 'pharmacy_owner';
       pharmacy_id: string | null;
-      is_active: boolean;
     }>();
 
   if (fetchError || !target) {
@@ -68,41 +73,14 @@ export async function PATCH(
     );
   }
 
-  if (nextIsActive && target.pharmacy_id) {
-    const { data: conflictingOwner } = await auth.admin
-      .from('profiles')
-      .select('id, full_name')
-      .eq('role', 'pharmacy_owner')
-      .eq('is_active', true)
-      .eq('pharmacy_id', target.pharmacy_id)
-      .neq('id', id)
-      .maybeSingle<{ id: string; full_name: string }>();
-
-    if (conflictingOwner) {
-      return NextResponse.json(
-        {
-          error: `This pharmacy already has an active owner (${conflictingOwner.full_name}). Suspend that account first before reactivating.`,
-        },
-        { status: 409 },
-      );
-    }
-  }
-
-  // Ban/unban at the Supabase Auth layer so suspended owners cannot mint new sessions.
+  // Note: live `profiles` does not have an `is_active` column, so suspension is
+  // enforced directly at the Supabase Auth layer via `ban_duration`.
   const { error: authErr } = await auth.admin.auth.admin.updateUserById(id, {
     ban_duration: nextIsActive ? 'none' : '876000h',
   });
   if (authErr) {
-    return NextResponse.json({ error: authErr.message }, { status: 500 });
-  }
-
-  const { error: profileErr } = await auth.admin
-    .from('profiles')
-    .update({ is_active: nextIsActive, updated_at: new Date().toISOString() })
-    .eq('id', id);
-
-  if (profileErr) {
-    return NextResponse.json({ error: profileErr.message }, { status: 500 });
+    console.error('[owner-status] auth ban update failed:', authErr.message);
+    return NextResponse.json({ error: 'Unable to update owner account status.' }, { status: 500 });
   }
 
   await writeServerAuditLog(auth.admin, {
@@ -113,8 +91,8 @@ export async function PATCH(
     entityId: id,
     details: {
       ownerName: target.full_name,
-      previousActive: target.is_active,
       newActive: nextIsActive,
+      method: 'supabase_auth_ban',
     },
   });
 

@@ -58,10 +58,9 @@ interface PharmacistRow {
 
 interface ProfileRow {
   id: string;
-  full_name: string;
+  full_name: string | null;
   role: 'super_admin' | 'pharmacy_owner';
   pharmacy_id: string | null;
-  is_active: boolean;
 }
 
 function normalizeMedicineStatus(row: MedicineRow): 'in_stock' | 'low_stock' | 'out_of_stock' {
@@ -96,7 +95,7 @@ export async function GET() {
     auth.admin.from('pharmacies').select('*'),
     auth.admin.from('medicines').select('*'),
     auth.admin.from('pharmacists').select('*'),
-    auth.admin.from('profiles').select('id, full_name, role, pharmacy_id, is_active').eq('role', 'pharmacy_owner'),
+    auth.admin.from('profiles').select('id, full_name, role, pharmacy_id').eq('role', 'pharmacy_owner'),
     auth.admin.from('pharmacy_settings').select('pharmacy_id, is_published, visibility'),
     auth.admin
       .from('stock_publications')
@@ -158,6 +157,15 @@ export async function GET() {
     }
   }
 
+  const { data: authUsersData } = await auth.admin.auth.admin.listUsers({ perPage: 1000 });
+  const bannedUserIds = new Set<string>();
+  for (const u of authUsersData?.users ?? []) {
+    const bannedUntil = (u as { banned_until?: string | null }).banned_until;
+    if (bannedUntil && Date.parse(bannedUntil) > Date.now()) {
+      bannedUserIds.add(u.id);
+    }
+  }
+
   const licenses = licensesRes.error ? [] : ((licensesRes.data ?? []) as LicenseRow[]);
 
   return NextResponse.json({
@@ -206,9 +214,9 @@ export async function GET() {
     })),
     owners: owners.map((o) => ({
       id: o.id,
-      fullName: o.full_name,
+      fullName: o.full_name ?? 'Pharmacy Owner',
       pharmacyId: o.pharmacy_id,
-      status: o.is_active ? 'active' : 'inactive',
+      status: bannedUserIds.has(o.id) ? 'inactive' : 'active',
     })),
   });
 }

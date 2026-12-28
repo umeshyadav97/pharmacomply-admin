@@ -68,6 +68,8 @@ export class LocalMedicineRepository implements MedicineRepository {
       unit: input.unit,
       lowStockThreshold: input.lowStockThreshold,
       expiryDate: input.expiryDate,
+      ptr: input.ptr,
+      ptc: input.ptc,
       price: input.price,
       description: input.description,
       isPublic: input.isPublic,

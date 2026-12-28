@@ -197,7 +197,6 @@ function LicenseContent() {
         toast.success('Licence added', created.licenseNumber);
       }
       setModalOpen(false);
-      await load();
       await refreshWorkspace();
     } catch (err) {
       toast.error('Save failed', err instanceof Error ? err.message : 'Error');
@@ -221,7 +220,6 @@ function LicenseContent() {
       });
       toast.success('Licence removed', deleteTarget.licenseNumber);
       setDeleteTarget(null);
-      await load();
       await refreshWorkspace();
     } catch (err) {
       toast.error('Delete failed', err instanceof Error ? err.message : 'Error');

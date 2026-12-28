@@ -17,6 +17,7 @@ import { useWorkspace } from '@/components/auth-provider';
 import { useToast } from '@/components/toast-provider';
 import { Btn } from '@/components/ui';
 import { DemoCredentialsCard } from '@/components/demo-credentials-card';
+import { isLocalDemoMode } from '@/lib/supabase/config';
 import { validateLoginInput } from '@/lib/validation/schemas';
 
 const INPUT_CLASS =
@@ -25,7 +26,7 @@ const INPUT_CLASS =
 export default function LoginPage() {
   const router = useRouter();
   const toast = useToast();
-  const { ready, session, sessionExpired, clearSessionExpiredNotice, login } = useWorkspace();
+  const { ready, configError, connectionError, session, sessionExpired, clearSessionExpiredNotice, login } = useWorkspace();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -39,6 +40,14 @@ export default function LoginPage() {
       router.replace('/admin');
     }
   }, [ready, session, router]);
+
+  useEffect(() => {
+    if (configError) {
+      toast.error('Configuration error', configError);
+    } else if (connectionError) {
+      toast.error('Connection error', connectionError);
+    }
+  }, [configError, connectionError, toast]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -54,7 +63,9 @@ export default function LoginPage() {
     try {
       const result = await login(parsed.data.email, parsed.data.password);
       if (!result.success) {
-        setFormError(result.error ?? 'Invalid email or password. Please try again.');
+        const msg = result.error ?? 'Invalid email or password. Please try again.';
+        setFormError(msg);
+        toast.error('Login failed', msg);
         return;
       }
       toast.success('Welcome back', 'Signed into your PharmaComply workspace.');
@@ -185,6 +196,16 @@ export default function LoginPage() {
               </p>
             </div>
 
+            {(configError || connectionError) && (
+              <div
+                role="alert"
+                className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs leading-5 text-rose-800"
+              >
+                <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-600" />
+                <span>{configError || connectionError}</span>
+              </div>
+            )}
+
             {sessionExpired && (
               <div
                 role="status"
@@ -295,16 +316,18 @@ export default function LoginPage() {
             </div>
           </div>
 
-          {/* Temporary removable card — delete line & component before production */}
-          <DemoCredentialsCard
-            onSelect={(demoEmail, demoPassword) => {
-              setEmail(demoEmail);
-              setPassword(demoPassword);
-              setErrors({});
-              setFormError(null);
-              clearSessionExpiredNotice();
-            }}
-          />
+          {/* Shown strictly in explicit local_demo mode — never mixed with Supabase accounts */}
+          {isLocalDemoMode() && (
+            <DemoCredentialsCard
+              onSelect={(demoEmail, demoPassword) => {
+                setEmail(demoEmail);
+                setPassword(demoPassword);
+                setErrors({});
+                setFormError(null);
+                clearSessionExpiredNotice();
+              }}
+            />
+          )}
         </div>
       </main>
     </div>

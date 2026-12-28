@@ -2,24 +2,34 @@ import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { createSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import { getSupabasePublicConfig, MISSING_SUPABASE_CONFIG_ERROR } from '@/lib/supabase/config';
 
+/**
+ * Matches the existing live `public.profiles` schema in `pharmacomply-dev`.
+ * NOTE: `profiles` does NOT have an `is_active` column — do not select or filter on it.
+ */
 export interface CallerProfile {
   id: string;
-  full_name: string;
+  full_name: string | null;
   role: 'super_admin' | 'pharmacy_owner';
   pharmacy_id: string | null;
-  is_active: boolean;
+}
+
+export function isAuthUserBanned(user: User): boolean {
+  const bannedUntil = (user as { banned_until?: string | null }).banned_until;
+  if (!bannedUntil) return false;
+  const ts = Date.parse(bannedUntil);
+  return !Number.isNaN(ts) && ts > Date.now();
 }
 
 export async function createSupabaseServer(): Promise<SupabaseClient> {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !anonKey) {
-    throw new Error('Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY.');
+  const config = getSupabasePublicConfig();
+  if (!config) {
+    throw new Error(MISSING_SUPABASE_CONFIG_ERROR);
   }
 
   const cookieStore = await cookies();
-  return createServerClient(url, anonKey, {
+  return createServerClient(config.url, config.anonKey, {
     cookies: {
       getAll() {
         return cookieStore.getAll();
@@ -30,7 +40,7 @@ export async function createSupabaseServer(): Promise<SupabaseClient> {
             cookieStore.set(name, value, options),
           );
         } catch {
-          // Called inside a Server Component where setting cookies is disallowed.
+          // Called inside a Server Component where mutating cookies is disallowed.
         }
       },
     },
@@ -52,8 +62,8 @@ export type SuperAdminAuthResult =
     };
 
 /**
- * Verifies on the server that the request comes from an authenticated, active Super Admin
- * before any privileged owner or pharmacy action executes.
+ * Verifies on the server that the request comes from an authenticated, non-banned Super Admin
+ * using the real `public.profiles` row (never trusting browser-supplied role or pharmacy ID).
  */
 export async function requireSuperAdmin(): Promise<SuperAdminAuthResult> {
   if (!isSupabaseAdminConfigured()) {
@@ -61,7 +71,7 @@ export async function requireSuperAdmin(): Promise<SuperAdminAuthResult> {
       ok: false,
       status: 503,
       error:
-        'Supabase server credentials are not configured. Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY in .env.local.',
+        'Supabase server credentials are not configured. Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY.',
     };
   }
 
@@ -79,18 +89,38 @@ export async function requireSuperAdmin(): Promise<SuperAdminAuthResult> {
     };
   }
 
-  const admin = createSupabaseAdmin();
-  const { data: profile, error: profileError } = await admin
-    .from('profiles')
-    .select('id, full_name, role, pharmacy_id, is_active')
-    .eq('id', user.id)
-    .single<CallerProfile>();
-
-  if (profileError || !profile || !profile.is_active || profile.role !== 'super_admin') {
+  if (isAuthUserBanned(user)) {
     return {
       ok: false,
       status: 403,
-      error: 'Forbidden: only an active Super Admin can perform this action.',
+      error: 'This account is currently suspended.',
+    };
+  }
+
+  // Load role using the caller's own session first (respecting RLS).
+  const { data: rlsProfile, error: rlsError } = await supabase
+    .from('profiles')
+    .select('id, full_name, role, pharmacy_id')
+    .eq('id', user.id)
+    .single<CallerProfile>();
+
+  const admin = createSupabaseAdmin();
+  const profile =
+    !rlsError && rlsProfile
+      ? rlsProfile
+      : (
+          await admin
+            .from('profiles')
+            .select('id, full_name, role, pharmacy_id')
+            .eq('id', user.id)
+            .single<CallerProfile>()
+        ).data;
+
+  if (!profile || profile.role !== 'super_admin') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Forbidden: only a Super Admin can perform this action.',
     };
   }
 
@@ -98,8 +128,8 @@ export async function requireSuperAdmin(): Promise<SuperAdminAuthResult> {
 }
 
 /**
- * Verifies on the server that the caller is an authenticated, active Super Admin
- * OR the active Pharmacy Owner assigned strictly to `targetPharmacyId`.
+ * Verifies on the server that the caller is an authenticated Super Admin
+ * OR the Pharmacy Owner assigned strictly to `targetPharmacyId`.
  */
 export async function requirePharmacyAccess(
   targetPharmacyId: string,
@@ -109,7 +139,7 @@ export async function requirePharmacyAccess(
       ok: false,
       status: 503,
       error:
-        'Supabase server credentials are not configured. Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY in .env.local.',
+        'Supabase server credentials are not configured. Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY.',
     };
   }
 
@@ -127,18 +157,37 @@ export async function requirePharmacyAccess(
     };
   }
 
-  const admin = createSupabaseAdmin();
-  const { data: profile, error: profileError } = await admin
-    .from('profiles')
-    .select('id, full_name, role, pharmacy_id, is_active')
-    .eq('id', user.id)
-    .single<CallerProfile>();
-
-  if (profileError || !profile || !profile.is_active) {
+  if (isAuthUserBanned(user)) {
     return {
       ok: false,
       status: 403,
-      error: 'Forbidden: active account required.',
+      error: 'This account is currently suspended.',
+    };
+  }
+
+  const { data: rlsProfile, error: rlsError } = await supabase
+    .from('profiles')
+    .select('id, full_name, role, pharmacy_id')
+    .eq('id', user.id)
+    .single<CallerProfile>();
+
+  const admin = createSupabaseAdmin();
+  const profile =
+    !rlsError && rlsProfile
+      ? rlsProfile
+      : (
+          await admin
+            .from('profiles')
+            .select('id, full_name, role, pharmacy_id')
+            .eq('id', user.id)
+            .single<CallerProfile>()
+        ).data;
+
+  if (!profile) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Forbidden: profile record not found.',
     };
   }
 
@@ -150,11 +199,56 @@ export async function requirePharmacyAccess(
     return {
       ok: false,
       status: 403,
-      error: 'Forbidden: you cannot access or modify another pharmacy’s settings.',
+      error: 'Forbidden: you cannot access or modify another pharmacy’s records.',
     };
   }
 
   return { ok: true, supabase, admin, user, profile };
+}
+
+const AUDIT_SENSITIVE_KEY_RE =
+  /password|secret|token|service.?role|api.?key|authorization|credential|hash/i;
+
+const AUDIT_SENSITIVE_VALUE_PATTERNS: Array<[RegExp, string]> = [
+  [/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]'],
+  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[REDACTED_JWT]'],
+  [/\bsb_secret_[A-Za-z0-9_-]{8,}\b/gi, '[REDACTED_KEY]'],
+  [/(password|secret|token|api[_-]?key|service[_-]?role[_-]?key)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]'],
+];
+
+function redactAuditText(text: string): string {
+  let result = text;
+  for (const [pattern, replacement] of AUDIT_SENSITIVE_VALUE_PATTERNS) {
+    result = result.replace(pattern, replacement);
+  }
+  return result;
+}
+
+function redactAuditValue(value: unknown): unknown {
+  if (typeof value === 'string') return redactAuditText(value);
+  if (Array.isArray(value)) return value.map((item) => redactAuditValue(item));
+  if (value && typeof value === 'object') {
+    return redactAuditData(value as Record<string, unknown>);
+  }
+  return value;
+}
+
+function redactAuditData(
+  value?: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (AUDIT_SENSITIVE_KEY_RE.test(k)) continue;
+    out[k] = redactAuditValue(v);
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export interface AuditWriteResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
 }
 
 export async function writeServerAuditLog(
@@ -162,18 +256,48 @@ export async function writeServerAuditLog(
   entry: {
     pharmacyId: string | null;
     actorId: string;
+    module?: string;
     action: string;
     entityType: string;
     entityId: string;
-    details: Record<string, unknown>;
+    summary?: string;
+    beforeData?: Record<string, unknown> | null;
+    afterData?: Record<string, unknown> | null;
+    details?: Record<string, unknown> | null;
   },
-): Promise<void> {
-  await admin.from('audit_logs').insert({
+): Promise<AuditWriteResult> {
+  const derivedModule = (entry.module || entry.action.split('.')[0] || 'system').toLowerCase();
+  const rawSummary =
+    entry.summary?.trim() || `${entry.action.replace(/[._]/g, ' ')} (${entry.entityId})`;
+  const derivedSummary = redactAuditText(rawSummary).slice(0, 400);
+  const safeBefore = redactAuditData(entry.beforeData ?? null);
+  const safeAfter = redactAuditData(entry.afterData ?? entry.details ?? null);
+
+  // Writes strictly to the single canonical `public.audit_logs` table.
+  // Never logs passwords, tokens, or secrets. Logs failures clearly server-side
+  // without breaking the caller's already-committed business action.
+  const { error } = await admin.from('audit_logs').insert({
     pharmacy_id: entry.pharmacyId,
     actor_id: entry.actorId,
+    module: derivedModule,
     action: entry.action,
     entity_type: entry.entityType,
-    entity_id: entry.entityId,
-    details: entry.details,
+    record_id: entry.entityId,
+    summary: derivedSummary,
+    before_data: safeBefore,
+    after_data: safeAfter,
   });
+
+  if (error) {
+    console.error('[audit_logs] write failed:', {
+      code: error.code,
+      message: error.message,
+      module: derivedModule,
+      action: entry.action,
+      entityType: entry.entityType,
+    });
+    return { ok: false, code: error.code, error: error.message };
+  }
+
+  return { ok: true };
 }

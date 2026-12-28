@@ -1,21 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { enforceSameOrigin } from '@/lib/security';
 import { requireSuperAdmin, writeServerAuditLog } from '@/lib/supabase/server';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface TargetProfile {
   id: string;
-  full_name: string;
+  full_name: string | null;
   role: 'super_admin' | 'pharmacy_owner';
   pharmacy_id: string | null;
-  phone: string | null;
-  is_active: boolean;
 }
 
 export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const originCheck = enforceSameOrigin(request);
+  if (!originCheck.ok) {
+    return NextResponse.json({ error: originCheck.error }, { status: originCheck.status });
+  }
+
   const auth = await requireSuperAdmin();
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -26,7 +30,7 @@ export async function PATCH(
     return NextResponse.json({ error: 'Owner ID is required.' }, { status: 400 });
   }
 
-  let body: { fullName?: string; email?: string; phone?: string; pharmacyId?: string };
+  let body: { fullName?: string; email?: string; pharmacyId?: string };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -35,7 +39,6 @@ export async function PATCH(
 
   const fullName = body.fullName?.trim();
   const email = body.email?.trim().toLowerCase();
-  const phone = body.phone?.trim() || null;
   const pharmacyId = body.pharmacyId?.trim();
 
   if (!fullName) {
@@ -47,7 +50,7 @@ export async function PATCH(
 
   const { data: target, error: fetchError } = await auth.admin
     .from('profiles')
-    .select('id, full_name, role, pharmacy_id, phone, is_active')
+    .select('id, full_name, role, pharmacy_id')
     .eq('id', id)
     .single<TargetProfile>();
 
@@ -69,19 +72,18 @@ export async function PATCH(
     );
   }
 
-  if (nextPharmacyId !== target.pharmacy_id && target.is_active) {
+  if (nextPharmacyId !== target.pharmacy_id) {
     const { data: conflictingOwner } = await auth.admin
       .from('profiles')
       .select('id')
       .eq('role', 'pharmacy_owner')
-      .eq('is_active', true)
       .eq('pharmacy_id', nextPharmacyId)
       .neq('id', id)
       .maybeSingle();
 
     if (conflictingOwner) {
       return NextResponse.json(
-        { error: 'The selected pharmacy already has another active owner account.' },
+        { error: 'The selected pharmacy already has another owner account assigned.' },
         { status: 409 },
       );
     }
@@ -97,7 +99,8 @@ export async function PATCH(
         email_confirm: true,
       });
       if (authUpdateErr) {
-        return NextResponse.json({ error: authUpdateErr.message }, { status: 400 });
+        console.error('[owner-update] auth email update failed:', authUpdateErr.message);
+        return NextResponse.json({ error: 'Unable to update owner email address.' }, { status: 400 });
       }
     }
   }
@@ -106,16 +109,16 @@ export async function PATCH(
     .from('profiles')
     .update({
       full_name: fullName,
-      phone,
       pharmacy_id: nextPharmacyId,
       updated_at: new Date().toISOString(),
     })
     .eq('id', id)
-    .select('id, full_name, role, pharmacy_id, phone, is_active, updated_at')
+    .select('id, full_name, role, pharmacy_id, updated_at')
     .single();
 
   if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 400 });
+    console.error('[owner-update] profile update failed:', updateError.message);
+    return NextResponse.json({ error: 'Unable to update owner account.' }, { status: 400 });
   }
 
   await writeServerAuditLog(auth.admin, {
@@ -138,9 +141,14 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const originCheck = enforceSameOrigin(request);
+  if (!originCheck.ok) {
+    return NextResponse.json({ error: originCheck.error }, { status: originCheck.status });
+  }
+
   const auth = await requireSuperAdmin();
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -161,7 +169,7 @@ export async function DELETE(
 
   const { data: target, error: fetchError } = await auth.admin
     .from('profiles')
-    .select('id, full_name, role, pharmacy_id, is_active')
+    .select('id, full_name, role, pharmacy_id')
     .eq('id', id)
     .single<TargetProfile>();
 
@@ -195,8 +203,9 @@ export async function DELETE(
   // Associated pharmacies and pharmacy-owned records are NEVER deleted.
   const { error: deleteAuthError } = await auth.admin.auth.admin.deleteUser(id);
   if (deleteAuthError) {
+    console.error('[owner-delete] auth delete failed:', deleteAuthError.message);
     return NextResponse.json(
-      { error: `Failed to delete auth account: ${deleteAuthError.message}` },
+      { error: 'Unable to delete owner auth account right now.' },
       { status: 500 },
     );
   }

@@ -1,2 +1,12 @@
-import {createBrowserClient} from '@supabase/ssr';
-export function createSupabase(){const url=process.env.NEXT_PUBLIC_SUPABASE_URL;const key=process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;if(!url||!key)throw new Error('Set Supabase environment variables in .env.local');return createBrowserClient(url,key)}
+import { createBrowserClient } from '@supabase/ssr';
+import { getSupabasePublicConfig, MISSING_SUPABASE_CONFIG_ERROR } from '@/lib/supabase/config';
+
+export { isSupabaseConfigured, isLocalDemoFallbackAllowed } from '@/lib/supabase/config';
+
+export function createSupabase() {
+  const config = getSupabasePublicConfig();
+  if (!config) {
+    throw new Error(MISSING_SUPABASE_CONFIG_ERROR);
+  }
+  return createBrowserClient(config.url, config.anonKey);
+}

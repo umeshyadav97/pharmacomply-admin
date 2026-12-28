@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { enforceSameOrigin } from '@/lib/security';
 import { requirePharmacyAccess, writeServerAuditLog } from '@/lib/supabase/server';
 import { validatePharmacySlug } from '@/lib/validation/schemas';
 
@@ -7,77 +8,87 @@ interface PharmacyMetaRow {
   name: string;
   slug: string;
   pharmacy_type: 'retail' | 'hospital';
-  requires_hospital_price_disclosure: boolean;
+  requires_hospital_price_disclosure?: boolean | null;
   status: 'active' | 'inactive';
-  is_active: boolean;
 }
 
 interface PharmacySettingsRow {
   pharmacy_id: string;
-  is_published: boolean;
-  visibility: 'public' | 'unlisted' | 'private';
-  qr_headline: string;
-  show_license_info: boolean;
-  show_license_badge: boolean;
-  show_licence_holder: boolean;
-  show_licence_address: boolean;
-  show_pharmacist_info: boolean;
-  show_medicine_stock: boolean;
-  show_quantities: boolean;
-  show_medicine_brand_name: boolean;
-  show_medicine_generic_name: boolean;
-  show_medicine_manufacturer: boolean;
-  show_last_stock_update: boolean;
-  show_stock_publication_info: boolean;
-  show_ptr: boolean;
-  show_ptc: boolean;
-  show_mrp: boolean;
-  show_public_contact: boolean;
-  show_opening_hours: boolean;
-  show_map_link: boolean;
-  updated_at: string;
+  is_published?: boolean | null;
+  visibility?: 'public' | 'unlisted' | 'private' | null;
+  qr_headline?: string | null;
+  show_license_info?: boolean | null;
+  show_license_badge?: boolean | null;
+  show_licence_holder?: boolean | null;
+  show_licence_address?: boolean | null;
+  show_pharmacist_info?: boolean | null;
+  show_medicine_stock?: boolean | null;
+  show_stock_status?: boolean | null;
+  show_quantities?: boolean | null;
+  show_medicine_brand_name?: boolean | null;
+  show_medicine_generic_name?: boolean | null;
+  show_medicine_manufacturer?: boolean | null;
+  show_last_stock_update?: boolean | null;
+  show_stock_publication_info?: boolean | null;
+  show_ptr?: boolean | null;
+  show_ptc?: boolean | null;
+  show_mrp?: boolean | null;
+  show_mrp_disclosure?: boolean | null;
+  show_hospital_price_disclosure?: boolean | null;
+  show_public_contact?: boolean | null;
+  show_opening_hours?: boolean | null;
+  show_map_link?: boolean | null;
+  updated_at?: string | null;
 }
 
-function mapPharmacyInfoSection(slug: string, row: PharmacySettingsRow | null) {
+function mapPharmacyInfoSection(
+  slug: string,
+  status: 'active' | 'inactive',
+  row: PharmacySettingsRow | null,
+) {
   if (!row) return null;
   return {
     publicUrlSlug: slug,
-    isPublished: row.is_published,
-    visibility: row.visibility,
+    isPublished: row.is_published ?? status === 'active',
+    visibility: row.visibility ?? (status === 'active' ? 'public' : 'private'),
     qrHeadline: row.qr_headline ?? '',
-    showLicenseInfo: row.show_license_info,
-    showLicenseBadge: row.show_license_badge,
-    showLicenseHolder: row.show_licence_holder,
-    showLicenseAddress: row.show_licence_address,
-    showPharmacistInfo: row.show_pharmacist_info,
-    showPublicContact: row.show_public_contact,
-    showOpeningHours: row.show_opening_hours,
-    showMapLink: row.show_map_link,
+    showLicenseInfo: row.show_license_info ?? true,
+    showLicenseBadge: row.show_license_badge ?? true,
+    showLicenseHolder: row.show_licence_holder ?? false,
+    showLicenseAddress: row.show_licence_address ?? false,
+    showPharmacistInfo: row.show_pharmacist_info ?? true,
+    showPublicContact: row.show_public_contact ?? true,
+    showOpeningHours: row.show_opening_hours ?? true,
+    showMapLink: row.show_map_link ?? false,
   };
 }
 
 function mapStockDisplaySection(row: PharmacySettingsRow | null) {
   if (!row) return null;
   return {
-    showMedicineStock: row.show_medicine_stock,
-    showQuantities: row.show_quantities,
-    showMedicineBrandName: row.show_medicine_brand_name,
-    showMedicineGenericName: row.show_medicine_generic_name,
-    showMedicineManufacturer: row.show_medicine_manufacturer,
-    showLastStockUpdate: row.show_last_stock_update,
-    showStockPublicationInfo: row.show_stock_publication_info,
-    showPtr: row.show_ptr,
-    showPtc: row.show_ptc,
-    showMrp: row.show_mrp,
+    showMedicineStock: row.show_medicine_stock ?? row.show_stock_status ?? true,
+    showQuantities: row.show_quantities ?? false,
+    showMedicineBrandName: row.show_medicine_brand_name ?? false,
+    showMedicineGenericName: row.show_medicine_generic_name ?? false,
+    showMedicineManufacturer: row.show_medicine_manufacturer ?? false,
+    showLastStockUpdate: row.show_last_stock_update ?? true,
+    showStockPublicationInfo: row.show_stock_publication_info ?? true,
+    showPtr: row.show_ptr ?? false,
+    showPtc: row.show_ptc ?? false,
+    showMrp: row.show_mrp ?? row.show_mrp_disclosure ?? false,
   };
 }
 
-function mapFullSettings(slug: string, row: PharmacySettingsRow | null) {
+function mapFullSettings(
+  slug: string,
+  status: 'active' | 'inactive',
+  row: PharmacySettingsRow | null,
+) {
   if (!row) return null;
   return {
-    ...mapPharmacyInfoSection(slug, row)!,
+    ...mapPharmacyInfoSection(slug, status, row)!,
     ...mapStockDisplaySection(row)!,
-    updatedAt: row.updated_at,
+    updatedAt: row.updated_at ?? new Date().toISOString(),
   };
 }
 
@@ -99,9 +110,9 @@ export async function GET(
     await Promise.all([
       auth.admin
         .from('pharmacies')
-        .select('id, name, slug, pharmacy_type, requires_hospital_price_disclosure, status, is_active')
+        .select('id, name, slug, pharmacy_type, status')
         .eq('id', id)
-        .single<PharmacyMetaRow>(),
+        .maybeSingle<PharmacyMetaRow>(),
       auth.admin
         .from('pharmacy_settings')
         .select('*')
@@ -121,16 +132,24 @@ export async function GET(
         }>(),
     ]);
 
-  if (phErr || !pharmacy) {
+  if (phErr) {
+    console.error('[website GET] pharmacy lookup failed:', phErr.code, phErr.message);
+    return NextResponse.json({ error: 'Unable to load pharmacy website settings.' }, { status: 500 });
+  }
+  if (!pharmacy) {
     return NextResponse.json({ error: 'Pharmacy not found.' }, { status: 404 });
   }
 
+  const requiresHospitalPriceDisclosure =
+    pharmacy.pharmacy_type === 'hospital' ||
+    Boolean(settings?.show_hospital_price_disclosure);
+
   return NextResponse.json({
     pharmacyType: pharmacy.pharmacy_type,
-    requiresHospitalPriceDisclosure: pharmacy.requires_hospital_price_disclosure,
-    pharmacyInfo: mapPharmacyInfoSection(pharmacy.slug, settings ?? null),
+    requiresHospitalPriceDisclosure,
+    pharmacyInfo: mapPharmacyInfoSection(pharmacy.slug, pharmacy.status, settings ?? null),
     stockDisplay: mapStockDisplaySection(settings ?? null),
-    settings: mapFullSettings(pharmacy.slug, settings ?? null),
+    settings: mapFullSettings(pharmacy.slug, pharmacy.status, settings ?? null),
     stockPublication: publication
       ? {
           status: publication.status,
@@ -146,6 +165,11 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const originCheck = enforceSameOrigin(request);
+  if (!originCheck.ok) {
+    return NextResponse.json({ error: originCheck.error }, { status: originCheck.status });
+  }
+
   const { id } = await context.params;
   if (!id) {
     return NextResponse.json({ error: 'Pharmacy ID is required.' }, { status: 400 });
@@ -171,19 +195,30 @@ export async function PATCH(
     );
   }
 
-  const { data: pharmacy, error: phErr } = await auth.admin
-    .from('pharmacies')
-    .select('id, name, slug, pharmacy_type, requires_hospital_price_disclosure, status, is_active')
-    .eq('id', id)
-    .single<PharmacyMetaRow>();
+  const [{ data: pharmacy, error: phErr }, { data: existingSettings }] = await Promise.all([
+    auth.admin
+      .from('pharmacies')
+      .select('id, name, slug, pharmacy_type, status')
+      .eq('id', id)
+      .maybeSingle<PharmacyMetaRow>(),
+    auth.admin
+      .from('pharmacy_settings')
+      .select('*')
+      .eq('pharmacy_id', id)
+      .maybeSingle<PharmacySettingsRow>(),
+  ]);
 
-  if (phErr || !pharmacy) {
+  if (phErr) {
+    console.error('[website PATCH] pharmacy lookup failed:', phErr.code, phErr.message);
+    return NextResponse.json({ error: 'Unable to load pharmacy record.' }, { status: 500 });
+  }
+  if (!pharmacy) {
     return NextResponse.json({ error: 'Pharmacy not found.' }, { status: 404 });
   }
 
   const isHospitalEligible =
     pharmacy.pharmacy_type === 'hospital' ||
-    Boolean(pharmacy.requires_hospital_price_disclosure);
+    Boolean(existingSettings?.show_hospital_price_disclosure);
 
   const now = new Date().toISOString();
   let nextSlug = pharmacy.slug;
@@ -220,7 +255,8 @@ export async function PATCH(
         .update({ slug: nextSlug, updated_at: now })
         .eq('id', id);
       if (slugUpdateErr) {
-        return NextResponse.json({ error: slugUpdateErr.message }, { status: 400 });
+        console.error('[website] slug update failed:', slugUpdateErr.message);
+        return NextResponse.json({ error: 'Unable to update public URL slug.' }, { status: 400 });
       }
     }
 
@@ -321,8 +357,9 @@ export async function PATCH(
   }
 
   if (saveErr || !saved) {
+    if (saveErr) console.error('[website] save failed:', saveErr.message);
     return NextResponse.json(
-      { error: saveErr?.message || 'Unable to save settings.' },
+      { error: 'Unable to save settings.' },
       { status: 400 },
     );
   }
@@ -347,7 +384,7 @@ export async function PATCH(
   if (section === 'pharmacy_info') {
     return NextResponse.json({
       section,
-      pharmacyInfo: mapPharmacyInfoSection(nextSlug, saved),
+      pharmacyInfo: mapPharmacyInfoSection(nextSlug, pharmacy.status, saved),
     });
   }
 

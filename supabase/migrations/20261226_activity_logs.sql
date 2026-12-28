@@ -1,6 +1,9 @@
--- Proposed migration for review: append-only platform activity_logs table.
--- NOTE: Keep `stock_update_logs` separate for medicine stock update history.
--- Review and test in a staging Supabase project before applying to production.
+-- =============================================================================
+-- DEPRECATED / SUPERSEDED — DO NOT RUN THIS MIGRATION.
+-- Canonical table is `public.audit_logs`.
+-- Apply `supabase/migrations/20261228_create_audit_logs.sql` instead.
+-- Keep `stock_update_logs` separate for medicine stock update history.
+-- =============================================================================
 
 create table if not exists public.activity_logs (
   id uuid primary key default gen_random_uuid(),

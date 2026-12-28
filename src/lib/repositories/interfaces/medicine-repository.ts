@@ -12,6 +12,8 @@ export interface CreateMedicineInput {
   unit: string;
   lowStockThreshold: number;
   expiryDate?: string;
+  ptr?: number;
+  ptc?: number;
   price?: number;
   description?: string;
   isPublic: boolean;

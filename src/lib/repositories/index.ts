@@ -25,6 +25,18 @@ import { LocalPharmacyRepository } from '@/lib/repositories/local/local-pharmacy
 import { LocalRoleRepository } from '@/lib/repositories/local/local-role-repository';
 import { LocalSettingsRepository } from '@/lib/repositories/local/local-settings-repository';
 import { LocalUserRepository } from '@/lib/repositories/local/local-user-repository';
+import { SupabaseDrugLicenseRepository } from '@/lib/repositories/supabase/supabase-license-repository';
+import { SupabaseMedicineRepository } from '@/lib/repositories/supabase/supabase-medicine-repository';
+import { SupabasePharmacyRepository } from '@/lib/repositories/supabase/supabase-pharmacy-repository';
+import {
+  SupabaseAuditRepository,
+  SupabaseBatchRepository,
+  SupabasePharmacistRepository,
+  SupabaseRoleRepository,
+  SupabaseSettingsRepository,
+} from '@/lib/repositories/supabase/supabase-stage1-adapters';
+import { SupabaseUserRepository } from '@/lib/repositories/supabase/supabase-user-repository';
+import { isSupabaseMode } from '@/lib/supabase/config';
 import { storageAdapter } from '@/lib/storage/local-storage-adapter';
 import {
   STORAGE_KEYS,
@@ -54,20 +66,40 @@ export interface RepositoryContainer {
 
 /**
  * Single composition root for repositories.
- * When migrating to Supabase, swap the Local* instances below with Supabase*
- * implementations — UI components remain unchanged.
+ * - When NEXT_PUBLIC_SUPABASE_URL & NEXT_PUBLIC_SUPABASE_ANON_KEY are configured
+ *   (local dev, OpenNext preview, or Cloudflare Workers prod), strictly uses
+ *   Supabase-backed repositories with ZERO localStorage business-data fallback.
+ * - Local demo repositories are isolated strictly to offline dev when env vars are unset.
  */
-export const repositories: RepositoryContainer = {
-  pharmacies: new LocalPharmacyRepository(),
-  licenses: new LocalDrugLicenseRepository(),
-  medicines: new LocalMedicineRepository(),
-  batches: new LocalBatchRepository(),
-  pharmacists: new LocalPharmacistRepository(),
-  users: new LocalUserRepository(),
-  roles: new LocalRoleRepository(),
-  audit: new LocalAuditRepository(),
-  settings: new LocalSettingsRepository(),
-};
+function createRepositories(): RepositoryContainer {
+  if (isSupabaseMode()) {
+    return {
+      pharmacies: new SupabasePharmacyRepository(),
+      licenses: new SupabaseDrugLicenseRepository(),
+      medicines: new SupabaseMedicineRepository(),
+      batches: new SupabaseBatchRepository(),
+      pharmacists: new SupabasePharmacistRepository(),
+      users: new SupabaseUserRepository(),
+      roles: new SupabaseRoleRepository(),
+      audit: new SupabaseAuditRepository(),
+      settings: new SupabaseSettingsRepository(),
+    };
+  }
+
+  return {
+    pharmacies: new LocalPharmacyRepository(),
+    licenses: new LocalDrugLicenseRepository(),
+    medicines: new LocalMedicineRepository(),
+    batches: new LocalBatchRepository(),
+    pharmacists: new LocalPharmacistRepository(),
+    users: new LocalUserRepository(),
+    roles: new LocalRoleRepository(),
+    audit: new LocalAuditRepository(),
+    settings: new LocalSettingsRepository(),
+  };
+}
+
+export const repositories: RepositoryContainer = createRepositories();
 
 /**
  * Idempotently seeds local demo data on first run or when storage is missing/corrupted.

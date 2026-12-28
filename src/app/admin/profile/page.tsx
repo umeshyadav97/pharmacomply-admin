@@ -45,6 +45,7 @@ import { validatePharmacyProfile } from '@/lib/validation/schemas';
 function ProfileContent() {
   const toast = useToast();
   const {
+    session,
     activePharmacy,
     activePharmacyId,
     can,
@@ -237,7 +238,23 @@ function ProfileContent() {
         newValue: diff?.newValue ?? null,
       });
       await refreshWorkspace();
-      toast.success('Profile saved', 'Pharmacy details saved successfully.');
+      const unsupportedFields: string[] = [];
+      if (session?.provider === 'supabase') {
+        if (parsed.data.district?.trim()) {
+          unsupportedFields.push('District (column not yet in public.pharmacies)');
+        }
+        if (profileImage?.dataUrl) {
+          unsupportedFields.push('Logo upload (Supabase Storage upload not yet configured)');
+        }
+      }
+      if (unsupportedFields.length > 0) {
+        toast.warning(
+          'Supported profile fields saved',
+          `Not saved: ${unsupportedFields.join('; ')}.`,
+        );
+      } else {
+        toast.success('Profile saved', 'Pharmacy details saved successfully.');
+      }
     } catch (err) {
       toast.error('Could not save profile', err instanceof Error ? err.message : 'Error');
     } finally {

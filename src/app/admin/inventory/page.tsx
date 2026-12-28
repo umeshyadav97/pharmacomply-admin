@@ -71,7 +71,7 @@ import {
   formatAvailability,
   formatDate,
 } from "@/lib/utils";
-import { validateSimpleMedicineInput } from "@/lib/validation/schemas";
+import { validateMedicineFormInput } from "@/lib/validation/schemas";
 
 const PAGE_SIZE = 10;
 
@@ -118,6 +118,8 @@ interface MedicineFormState {
   brand: string;
   category: string;
   lowStockThreshold: string;
+  ptr: string;
+  ptc: string;
 }
 
 const emptyForm = (): MedicineFormState => ({
@@ -132,6 +134,8 @@ const emptyForm = (): MedicineFormState => ({
   brand: "",
   category: "General",
   lowStockThreshold: "5",
+  ptr: "",
+  ptc: "",
 });
 
 function InventoryContent() {
@@ -201,6 +205,12 @@ function InventoryContent() {
   const canDelete = can("inventory.delete");
   const canImport = can("inventory.import");
   const canExport = can("inventory.export");
+
+  // Source of truth: registered pharmacy_type from Supabase / pharmacy record.
+  // Individual medicines cannot change the registered pharmacy type.
+  const registeredPharmacyType: "retail" | "hospital" =
+    activePharmacy?.pharmacyType === "hospital" ? "hospital" : "retail";
+  const isHospitalPharmacy = registeredPharmacyType === "hospital";
 
   const actionContext = useMemo(
     () => ({
@@ -336,6 +346,8 @@ function InventoryContent() {
         brand: item.brand ?? "",
         category: item.category || "General",
         lowStockThreshold: String(item.lowStockThreshold ?? 5),
+        ptr: item.ptr !== undefined && item.ptr !== null ? String(item.ptr) : "",
+        ptc: item.ptc !== undefined && item.ptc !== null ? String(item.ptc) : "",
       });
       setFormErrors({});
       setAdditionalOpen(false);
@@ -395,7 +407,9 @@ function InventoryContent() {
       return;
     }
 
-    const parsed = validateSimpleMedicineInput(form);
+    const parsed = validateMedicineFormInput(form, registeredPharmacyType, {
+      skipExpiryRequired: Boolean(editing && editing.batches.length > 1),
+    });
     if (!parsed.success) {
       setFormErrors(parsed.errors);
       return;
@@ -404,10 +418,16 @@ function InventoryContent() {
     setFormErrors({});
     setSaving(true);
     try {
+      const hospitalPriceFields =
+        registeredPharmacyType === "hospital"
+          ? { ptr: parsed.data.ptr, ptc: parsed.data.ptc }
+          : {};
+
       if (editing) {
         const hasMultipleBatches = editing.batches.length > 1;
         // All fields are pre-filled on edit, so untouched optional fields are preserved
         // while intentional edits/clears save accurately. Multi-batch records are never merged.
+        // Hospital-only PTR/PTC fields are never submitted for retail pharmacies.
         const updated = await repositories.medicines.update(
           editing.id,
           {
@@ -419,6 +439,7 @@ function InventoryContent() {
             brand: parsed.data.brand,
             category: parsed.data.category,
             lowStockThreshold: parsed.data.lowStockThreshold,
+            ...hospitalPriceFields,
             ...(hasMultipleBatches
               ? {}
               : {
@@ -455,6 +476,7 @@ function InventoryContent() {
             brand: parsed.data.brand,
             category: parsed.data.category,
             lowStockThreshold: parsed.data.lowStockThreshold,
+            ...hospitalPriceFields,
           },
           actionContext,
         );
@@ -1050,6 +1072,39 @@ function InventoryContent() {
                                   )}
                                 </div>
                               </div>
+
+                              {isHospitalPharmacy && (
+                                <>
+                                  <div className="rounded-lg border border-[#e6eeea] bg-white px-3 py-2.5">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                      PTR (Price to Retailer)
+                                    </div>
+                                    <div className="mt-1 font-medium text-[#123b33]">
+                                      {item.ptr !== undefined ? (
+                                        `₹${item.ptr.toFixed(2)}`
+                                      ) : (
+                                        <span className="font-normal text-slate-400">
+                                          Not provided
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="rounded-lg border border-[#e6eeea] bg-white px-3 py-2.5">
+                                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                      PTC (Price to Consumer)
+                                    </div>
+                                    <div className="mt-1 font-medium text-[#123b33]">
+                                      {item.ptc !== undefined ? (
+                                        `₹${item.ptc.toFixed(2)}`
+                                      ) : (
+                                        <span className="font-normal text-slate-400">
+                                          Not provided
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </>
+                              )}
                             </div>
 
                             {/* Individual batch breakdown if more than one batch exists */}
@@ -1120,17 +1175,19 @@ function InventoryContent() {
         </div>
       </Card>
 
-      {/* SIMPLIFIED ADD / EDIT MEDICINE MODAL */}
+      {/* ADD / EDIT MEDICINE MODAL (Retail vs Hospital) */}
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title={editing ? "Edit Medicine" : "Add Medicine"}
         subtitle={
-          editing
-            ? "Update basic stock details or expand Additional details to edit optional information."
-            : "Complete in seconds with just the three required fields."
+          isHospitalPharmacy
+            ? "Hospital / In-patient Pharmacy medicine entry with required UP FSDA 2026 pricing details."
+            : editing
+              ? "Update required stock and expiry details or expand Additional details for optional fields."
+              : "Simple retail stock entry with required medicine, quantity, unit, and expiry date."
         }
-        maxWidth="max-w-lg"
+        maxWidth={isHospitalPharmacy ? "max-w-2xl" : "max-w-lg"}
         footer={
           <>
             <Btn secondary onClick={() => setModalOpen(false)}>
@@ -1153,8 +1210,8 @@ function InventoryContent() {
             />
           </Field>
 
-          {/* 2. Available stock & 3. Stock unit */}
-          <div className="grid gap-4 sm:grid-cols-2">
+          {/* 2. Available stock, 3. Stock unit & 4. Expiry date */}
+          <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Available stock" error={formErrors.stock} required>
               <Input
                 type="number"
@@ -1179,6 +1236,16 @@ function InventoryContent() {
                   </option>
                 ))}
               </Select>
+            </Field>
+            <Field label="Expiry date" error={formErrors.expiryDate} required>
+              <Input
+                type="date"
+                disabled={Boolean(editing && editing.batches.length > 1)}
+                value={form.expiryDate}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, expiryDate: e.target.value }))
+                }
+              />
             </Field>
           </div>
 
@@ -1205,14 +1272,104 @@ function InventoryContent() {
             </div>
           )}
 
-          {/* 4. Public availability toggle */}
-          <Switch
-            checked={form.isPublic}
-            onChange={(next) => setForm((f) => ({ ...f, isPublic: next }))}
-            label="Show medicine availability on my public pharmacy page"
-          />
+          {/* Hospital-only required section */}
+          {isHospitalPharmacy && (
+            <div className="rounded-xl border border-brand-200 bg-brand-50/35 p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-brand-800">
+                  HOSPITAL MEDICINE DETAILS
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  Required for Hospital / In-patient disclosure
+                </span>
+              </div>
+              <div className="grid gap-3.5 sm:grid-cols-2">
+                <Field
+                  label="Manufacturer name"
+                  error={formErrors.manufacturer}
+                  required
+                >
+                  <Input
+                    value={form.manufacturer}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, manufacturer: e.target.value }))
+                    }
+                    placeholder="e.g. Micro Labs"
+                  />
+                </Field>
+                <Field label="Brand name" error={formErrors.brand} required>
+                  <Input
+                    value={form.brand}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, brand: e.target.value }))
+                    }
+                    placeholder="e.g. Dolo 500"
+                  />
+                </Field>
+                <Field
+                  label="Generic name"
+                  error={formErrors.genericName}
+                  required
+                  className="sm:col-span-2"
+                >
+                  <Input
+                    value={form.genericName}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, genericName: e.target.value }))
+                    }
+                    placeholder="e.g. Paracetamol"
+                  />
+                </Field>
+                <Field
+                  label="PTR (Price to Retailer)"
+                  error={formErrors.ptr}
+                  required
+                  hint="Positive monetary value in ₹"
+                >
+                  <Input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={form.ptr}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, ptr: e.target.value }))
+                    }
+                    placeholder="0.00"
+                  />
+                </Field>
+                <Field
+                  label="PTC (Price to Consumer)"
+                  error={formErrors.ptc}
+                  required
+                  hint="Positive monetary value in ₹"
+                >
+                  <Input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    inputMode="decimal"
+                    value={form.ptc}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, ptc: e.target.value }))
+                    }
+                    placeholder="0.00"
+                  />
+                </Field>
+              </div>
+            </div>
+          )}
 
-          {/* 5. Additional details (Optional) — collapsed by default */}
+          {/* Separate public medicine availability setting */}
+          <div className="rounded-xl border border-[#e4ece8] px-3.5 py-2.5">
+            <Switch
+              checked={form.isPublic}
+              onChange={(next) => setForm((f) => ({ ...f, isPublic: next }))}
+              label="Publish this medicine on the public pharmacy website"
+            />
+          </div>
+
+          {/* Additional details (Optional) — collapsed by default */}
           <div className="rounded-xl border border-[#e4ece8] bg-[#f8fbf9]">
             <button
               type="button"
@@ -1230,49 +1387,43 @@ function InventoryContent() {
 
             {additionalOpen && (
               <div className="grid gap-3.5 border-t border-[#e4ece8] p-4 sm:grid-cols-2">
-                <Field label="Manufacturer name">
-                  <Input
-                    value={form.manufacturer}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, manufacturer: e.target.value }))
-                    }
-                    placeholder="Optional"
-                  />
-                </Field>
+                {!isHospitalPharmacy && (
+                  <>
+                    <Field label="Manufacturer name">
+                      <Input
+                        value={form.manufacturer}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, manufacturer: e.target.value }))
+                        }
+                        placeholder="Optional"
+                      />
+                    </Field>
+                    <Field label="Brand name">
+                      <Input
+                        value={form.brand}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, brand: e.target.value }))
+                        }
+                        placeholder="Optional"
+                      />
+                    </Field>
+                    <Field label="Generic name">
+                      <Input
+                        value={form.genericName}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, genericName: e.target.value }))
+                        }
+                        placeholder="Optional"
+                      />
+                    </Field>
+                  </>
+                )}
                 <Field label="Batch number">
                   <Input
                     disabled={Boolean(editing && editing.batches.length > 1)}
                     value={form.batchNumber}
                     onChange={(e) =>
                       setForm((f) => ({ ...f, batchNumber: e.target.value }))
-                    }
-                    placeholder="Optional"
-                  />
-                </Field>
-                <Field label="Expiry date" error={formErrors.expiryDate}>
-                  <Input
-                    type="date"
-                    disabled={Boolean(editing && editing.batches.length > 1)}
-                    value={form.expiryDate}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, expiryDate: e.target.value }))
-                    }
-                  />
-                </Field>
-                <Field label="Generic name">
-                  <Input
-                    value={form.genericName}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, genericName: e.target.value }))
-                    }
-                    placeholder="Optional"
-                  />
-                </Field>
-                <Field label="Brand name">
-                  <Input
-                    value={form.brand}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, brand: e.target.value }))
                     }
                     placeholder="Optional"
                   />
@@ -1295,7 +1446,7 @@ function InventoryContent() {
                   label="Minimum stock (internal)"
                   error={formErrors.lowStockThreshold}
                   hint="Default 5 · never shown publicly"
-                  className="sm:col-span-2"
+                  className={isHospitalPharmacy ? "sm:col-span-2" : undefined}
                 >
                   <Input
                     type="number"

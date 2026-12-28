@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '@/components/auth-provider';
 import { useToast } from '@/components/toast-provider';
-import { Badge, Btn, LoadingState, UnauthorizedScreen } from '@/components/ui';
+import { Badge, Btn, ErrorBanner, LoadingState, UnauthorizedScreen } from '@/components/ui';
 import { getVisibleNavigation } from '@/lib/auth/permissions';
 import { getSessionRemainingMinutes } from '@/lib/auth/session';
 import {
@@ -55,6 +55,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const toast = useToast();
   const {
     ready,
+    configError,
+    connectionError,
+    refreshWorkspace,
     session,
     user,
     roles,
@@ -131,6 +134,16 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
+  // Surface configuration/connection errors as deduplicated top-right toasts as well.
+  useEffect(() => {
+    if (isLoginRoute) return;
+    if (configError) {
+      toast.error('Configuration error', configError);
+    } else if (connectionError) {
+      toast.error('Supabase connection error', connectionError);
+    }
+  }, [configError, connectionError, isLoginRoute, toast]);
+
   const persistSidebarPrefs = async (nextCollapsed: boolean, nextGroups: string[]) => {
     if (!user) return;
     await repositories.settings.updateAccountPreferences(user.id, {
@@ -171,6 +184,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }
 
   if (!ready || !session || !user) {
+    if (ready && configError) {
+      return (
+        <div className="grid min-h-screen place-items-center bg-[#f6f9f7] p-6">
+          <div className="w-full max-w-lg">
+            <ErrorBanner message={configError} onRetry={() => void refreshWorkspace()} />
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="grid min-h-screen place-items-center bg-[#f6f9f7] p-6">
         <LoadingState label="Loading workspace..." />
@@ -568,6 +590,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 md:p-8">
+          {(configError || connectionError) && (
+            <div className="mb-5">
+              <ErrorBanner
+                message={configError || connectionError || 'Supabase connection error.'}
+                onRetry={() => void refreshWorkspace()}
+              />
+            </div>
+          )}
           {!isRealSuperAdmin &&
           user.roleId === 'pharmacy_owner' &&
           activePharmacy &&

@@ -1,15 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, History, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Eye, History, RefreshCw, Search } from 'lucide-react';
 import { useWorkspace } from '@/components/auth-provider';
 import { PermissionGuard } from '@/components/permission-guard';
+import { useToast } from '@/components/toast-provider';
 import {
   Badge,
   Btn,
   Card,
   EmptyState,
-  ErrorBanner,
   Input,
   LoadingState,
   Modal,
@@ -184,10 +184,13 @@ function computeLocalDateBounds(
 }
 
 function AuditContent() {
+  const toast = useToast();
   const { session, activePharmacyId, isRealSuperAdmin, pharmacies, dataRevision } = useWorkspace();
+  const pharmaciesRef = useRef(pharmacies);
+  pharmaciesRef.current = pharmacies;
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [dataSource, setDataSource] = useState<'supabase' | 'local'>('local');
 
   const [logs, setLogs] = useState<AuditDisplayLog[]>([]);
@@ -209,7 +212,7 @@ function AuditContent() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setLoadFailed(false);
     try {
       if (session?.provider === 'supabase') {
         const params = new URLSearchParams({
@@ -245,13 +248,15 @@ function AuditContent() {
           list.map((entry) => ({
             ...entry,
             pharmacyName: entry.pharmacyId
-              ? pharmacies.find((p) => p.id === entry.pharmacyId)?.name ?? null
+              ? pharmaciesRef.current.find((p) => p.id === entry.pharmacyId)?.name ?? null
               : null,
           })),
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load activity logs.');
+      const msg = err instanceof Error ? err.message : 'Unable to load activity logs.';
+      setLoadFailed(true);
+      toast.error('Activity Logs could not be loaded', msg);
     } finally {
       setLoading(false);
     }
@@ -265,7 +270,7 @@ function AuditContent() {
     toIso,
     isRealSuperAdmin,
     activePharmacyId,
-    pharmacies,
+    toast,
   ]);
 
   useEffect(() => {
@@ -354,9 +359,14 @@ function AuditContent() {
         eyebrow="Audit Trail"
         title="Activity logs"
         desc="Track actors, actions, affected records, pharmacy context, and before/after value changes across the workspace."
+        action={
+          loadFailed ? (
+            <Btn size="sm" secondary disabled={loading} onClick={() => void load()}>
+              <RefreshCw size={14} /> {loading ? 'Retrying...' : 'Retry'}
+            </Btn>
+          ) : undefined
+        }
       />
-
-      {error && <ErrorBanner message={error} onRetry={load} />}
 
       <Card className="mb-5 !p-4">
         <div className="grid gap-3 md:grid-cols-[1.6fr_0.9fr_1fr_0.9fr]">
@@ -438,8 +448,19 @@ function AuditContent() {
         {paginated.length === 0 ? (
           <EmptyState
             icon={<History size={24} />}
-            title="No matching activity logs"
-            description="Adjust your search, module, action, or date filters to view recorded events."
+            title={loadFailed ? 'Activity logs unavailable' : 'No matching activity logs'}
+            description={
+              loadFailed
+                ? 'Could not load recorded events right now. Use Retry to try again manually.'
+                : 'Adjust your search, module, action, or date filters to view recorded events.'
+            }
+            action={
+              loadFailed ? (
+                <Btn size="sm" secondary disabled={loading} onClick={() => void load()}>
+                  <RefreshCw size={14} /> {loading ? 'Retrying...' : 'Retry'}
+                </Btn>
+              ) : undefined
+            }
           />
         ) : (
           <div className="overflow-x-auto">

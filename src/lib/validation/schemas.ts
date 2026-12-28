@@ -111,6 +111,118 @@ export function validateSimpleMedicineInput(
   };
 }
 
+export interface MedicineFormInput extends SimpleMedicineFormInput {
+  ptr?: number | string;
+  ptc?: number | string;
+}
+
+export interface ValidatedMedicineForm extends ValidatedSimpleMedicine {
+  ptr?: number;
+  ptc?: number;
+}
+
+const MONETARY_RE = /^\d+(\.\d{1,2})?$/;
+
+function parsePositiveMonetary(raw: number | string | undefined, label: string): {
+  value?: number;
+  error?: string;
+} {
+  const str = raw === undefined || raw === null ? '' : String(raw).trim();
+  if (!str) return { error: `${label} is required for hospital pharmacies.` };
+  if (!MONETARY_RE.test(str)) {
+    return { error: `Enter a valid positive amount for ${label} (up to 2 decimal places).` };
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { error: `${label} must be greater than 0.` };
+  }
+  return { value: Math.round(num * 100) / 100 };
+}
+
+/**
+ * Validates Add / Edit Medicine form strictly according to the registered `pharmacy_type`:
+ * - Retail: requires name, stock (>= 0), unit, and expiryDate. Ignores PTR/PTC.
+ * - Hospital: additionally requires manufacturer, brand, genericName, PTR (> 0), and PTC (> 0).
+ */
+export function validateMedicineFormInput(
+  input: MedicineFormInput,
+  pharmacyType: 'retail' | 'hospital',
+  options?: { skipExpiryRequired?: boolean },
+): ValidationResult<ValidatedMedicineForm> {
+  const errors: Record<string, string> = {};
+  if (!isNonEmptyString(input.name)) errors.name = 'Medicine name is required.';
+
+  const stock = Number(input.stock);
+  if (input.stock === '' || Number.isNaN(stock) || !Number.isFinite(stock) || stock < 0) {
+    errors.stock = 'Enter a non-negative stock quantity (0 or more).';
+  }
+
+  if (!isNonEmptyString(input.unit)) errors.unit = 'Select a stock unit.';
+
+  const expiryRaw = input.expiryDate?.trim() ?? '';
+  let expiryDate: string | undefined;
+  if (!expiryRaw) {
+    if (!options?.skipExpiryRequired) {
+      errors.expiryDate = 'Expiry date is required.';
+    }
+  } else if (!ISO_DATE_RE.test(expiryRaw) || Number.isNaN(Date.parse(expiryRaw))) {
+    errors.expiryDate = 'Enter a valid date (YYYY-MM-DD).';
+  } else {
+    expiryDate = expiryRaw;
+  }
+
+  let threshold = 5;
+  if (input.lowStockThreshold !== undefined && input.lowStockThreshold !== '') {
+    const parsedT = Number(input.lowStockThreshold);
+    if (Number.isNaN(parsedT) || !Number.isFinite(parsedT) || parsedT < 0) {
+      errors.lowStockThreshold = 'Minimum stock must be 0 or greater.';
+    } else {
+      threshold = Math.floor(parsedT);
+    }
+  }
+
+  let ptr: number | undefined;
+  let ptc: number | undefined;
+  if (pharmacyType === 'hospital') {
+    if (!isNonEmptyString(input.manufacturer)) {
+      errors.manufacturer = 'Manufacturer name is required for hospital pharmacies.';
+    }
+    if (!isNonEmptyString(input.brand)) {
+      errors.brand = 'Brand name is required for hospital pharmacies.';
+    }
+    if (!isNonEmptyString(input.genericName)) {
+      errors.genericName = 'Generic name is required for hospital pharmacies.';
+    }
+
+    const ptrParsed = parsePositiveMonetary(input.ptr, 'PTR (Price to Retailer)');
+    if (ptrParsed.error) errors.ptr = ptrParsed.error;
+    else ptr = ptrParsed.value;
+
+    const ptcParsed = parsePositiveMonetary(input.ptc, 'PTC (Price to Consumer)');
+    if (ptcParsed.error) errors.ptc = ptcParsed.error;
+    else ptc = ptcParsed.value;
+  }
+
+  if (Object.keys(errors).length) return { success: false, errors };
+  return {
+    success: true,
+    data: {
+      name: input.name.trim(),
+      stock: Math.floor(stock),
+      unit: input.unit.trim(),
+      isPublic: Boolean(input.isPublic),
+      manufacturer: input.manufacturer?.trim() || undefined,
+      batchNumber: input.batchNumber?.trim() || undefined,
+      expiryDate,
+      genericName: input.genericName?.trim() || '',
+      brand: input.brand?.trim() || undefined,
+      category: input.category?.trim() || 'General',
+      lowStockThreshold: threshold,
+      ...(pharmacyType === 'hospital' ? { ptr, ptc } : {}),
+    },
+  };
+}
+
 export interface MedicineEntryInput {
   name: string;
   manufacturer: string;
@@ -533,6 +645,7 @@ export interface PharmacistInput {
 
 export function validatePharmacistInput(
   input: PharmacistInput,
+  options?: { allowMissingContactFields?: boolean },
 ): ValidationResult<PharmacistInput> {
   const errors: Record<string, string> = {};
   if (!isNonEmptyString(input.fullName)) errors.fullName = 'Full name is required.';
@@ -540,13 +653,23 @@ export function validatePharmacistInput(
     errors.registrationNumber = 'Registration number is required.';
   }
   if (!isNonEmptyString(input.qualification)) errors.qualification = 'Qualification is required.';
-  if (!isNonEmptyString(input.phone) || !PHONE_RE.test(input.phone.trim())) {
+
+  const relaxContact = Boolean(options?.allowMissingContactFields);
+  const phoneTrimmed = input.phone?.trim() ?? '';
+  if (!phoneTrimmed) {
+    if (!relaxContact) errors.phone = 'Enter a valid phone number.';
+  } else if (!PHONE_RE.test(phoneTrimmed)) {
     errors.phone = 'Enter a valid phone number.';
   }
-  if (!isNonEmptyString(input.email) || !EMAIL_RE.test(input.email.trim())) {
+
+  const emailTrimmed = input.email?.trim() ?? '';
+  if (!emailTrimmed) {
+    if (!relaxContact) errors.email = 'Enter a valid email address.';
+  } else if (!EMAIL_RE.test(emailTrimmed)) {
     errors.email = 'Enter a valid email address.';
   }
-  if (!isNonEmptyString(input.registrationValidUntil)) {
+
+  if (!isNonEmptyString(input.registrationValidUntil) && !relaxContact) {
     errors.registrationValidUntil = 'Registration validity date is required.';
   }
 
@@ -557,8 +680,8 @@ export function validatePharmacistInput(
       fullName: input.fullName.trim(),
       registrationNumber: input.registrationNumber.trim(),
       qualification: input.qualification.trim(),
-      phone: input.phone.trim(),
-      email: input.email.trim(),
+      phone: phoneTrimmed,
+      email: emailTrimmed,
       registrationValidUntil: input.registrationValidUntil,
       isPrimary: Boolean(input.isPrimary),
     },

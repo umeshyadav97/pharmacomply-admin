@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkRateLimit, enforceSameOrigin, getTrustedSiteOrigin } from '@/lib/security';
 import { requireSuperAdmin, writeServerAuditLog } from '@/lib/supabase/server';
 
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const originCheck = enforceSameOrigin(request);
+  if (!originCheck.ok) {
+    return NextResponse.json({ error: originCheck.error }, { status: originCheck.status });
+  }
+
   const auth = await requireSuperAdmin();
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -13,6 +19,14 @@ export async function POST(
   const { id } = await context.params;
   if (!id) {
     return NextResponse.json({ error: 'Owner ID is required.' }, { status: 400 });
+  }
+
+  const rate = checkRateLimit(`reset-password:${auth.user.id}:${id}`, 5, 15 * 60 * 1000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: 'Too many reset emails requested. Please try again later.' },
+      { status: 429, headers: { 'Retry-After': String(rate.retryAfterSeconds) } },
+    );
   }
 
   const { data: target, error: fetchError } = await auth.admin
@@ -41,10 +55,7 @@ export async function POST(
     );
   }
 
-  const origin =
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    request.headers.get('origin') ||
-    request.nextUrl.origin;
+  const origin = getTrustedSiteOrigin(request);
   const redirectTo = `${origin.replace(/\/+$/, '')}/admin/login?reset=1`;
 
   const { error: resetError } = await auth.supabase.auth.resetPasswordForEmail(email, {
@@ -52,7 +63,11 @@ export async function POST(
   });
 
   if (resetError) {
-    return NextResponse.json({ error: resetError.message }, { status: 400 });
+    console.error('[reset-password] failed:', resetError.message);
+    return NextResponse.json(
+      { error: 'Unable to send password reset email right now.' },
+      { status: 400 },
+    );
   }
 
   await writeServerAuditLog(auth.admin, {

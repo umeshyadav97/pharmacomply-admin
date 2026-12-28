@@ -1,21 +1,46 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { GeocodingError, getGeocodingProvider } from '@/lib/geocoding';
+import { checkRateLimit, getClientIp } from '@/lib/security';
+import { isSupabaseMode } from '@/lib/supabase/config';
+import { createSupabaseServer, isAuthUserBanned } from '@/lib/supabase/server';
 
-const GEOCODER_USER_AGENT = 'PharmaComplyAdminPortal/1.0 (contact@pharmacomply.example)';
-
-interface NominatimResult {
-  place_id: number;
-  display_name: string;
-  lat: string;
-  lon: string;
-}
+const MAX_QUERY_LENGTH = 200;
 
 /**
- * Server-side geocoding proxy for OpenStreetMap Nominatim.
- * Respects Nominatim usage policy by setting an identifying User-Agent header
- * server-side and limiting results cleanly.
+ * Server-side geocoding endpoint backed by a replaceable GeocodingProvider
+ * (currently OpenStreetMap Nominatim).
+ * Requires an authenticated, non-suspended session in Supabase mode and
+ * rate-limits requests by user/IP to prevent open-proxy abuse.
  */
 export async function GET(request: NextRequest) {
-  const q = request.nextUrl.searchParams.get('q')?.trim() ?? '';
+  let rateSubject = getClientIp(request);
+
+  if (isSupabaseMode()) {
+    const supabase = await createSupabaseServer();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (isAuthUserBanned(user)) {
+      return NextResponse.json({ error: 'This account is currently suspended.' }, { status: 403 });
+    }
+    rateSubject = user.id;
+  }
+
+  const rate = checkRateLimit(`geocode:${rateSubject}`, 20, 60 * 1000);
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { error: 'Too many location lookup requests. Please wait a moment and try again.' },
+      { status: 429, headers: { 'Retry-After': String(rate.retryAfterSeconds) } },
+    );
+  }
+
+  const provider = getGeocodingProvider();
+  const q = (request.nextUrl.searchParams.get('q')?.trim() ?? '').slice(0, MAX_QUERY_LENGTH);
   const lat = request.nextUrl.searchParams.get('lat')?.trim();
   const lng = request.nextUrl.searchParams.get('lng')?.trim();
 
@@ -33,52 +58,20 @@ export async function GET(request: NextRequest) {
       ) {
         return NextResponse.json({ error: 'Invalid coordinates.' }, { status: 400 });
       }
-      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
-        String(latNum),
-      )}&lon=${encodeURIComponent(String(lngNum))}`;
-      const res = await fetch(url, {
-        headers: { 'User-Agent': GEOCODER_USER_AGENT, Accept: 'application/json' },
-        cache: 'no-store',
-      });
-      if (!res.ok) {
-        return NextResponse.json(
-          { error: 'Unable to look up address for this pin right now.' },
-          { status: 502 },
-        );
-      }
-      const data = (await res.json()) as { display_name?: string };
-      return NextResponse.json({ address: data.display_name ?? null });
+      const address = await provider.reverse(latNum, lngNum);
+      return NextResponse.json({ address });
     }
 
     if (q.length < 3) {
-      return NextResponse.json({ results: [] });
+      return NextResponse.json({ results: [], isBroaderMatch: false, matchedQuery: null });
     }
 
-    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=in&q=${encodeURIComponent(
-      q,
-    )}`;
-    const res = await fetch(url, {
-      headers: { 'User-Agent': GEOCODER_USER_AGENT, Accept: 'application/json' },
-      cache: 'no-store',
-    });
-
-    if (!res.ok) {
-      return NextResponse.json(
-        { error: 'Location search is temporarily unavailable. You can still drag the pin manually.' },
-        { status: 502 },
-      );
+    const searchResponse = await provider.search(q);
+    return NextResponse.json(searchResponse);
+  } catch (err) {
+    if (err instanceof GeocodingError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
     }
-
-    const data = (await res.json()) as NominatimResult[];
-    return NextResponse.json({
-      results: data.map((item) => ({
-        id: String(item.place_id),
-        displayName: item.display_name,
-        lat: Number(item.lat),
-        lng: Number(item.lon),
-      })),
-    });
-  } catch {
     return NextResponse.json(
       { error: 'Could not reach OpenStreetMap geocoding service.' },
       { status: 502 },

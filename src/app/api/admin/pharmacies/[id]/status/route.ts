@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { enforceSameOrigin } from '@/lib/security';
 import { requireSuperAdmin, writeServerAuditLog } from '@/lib/supabase/server';
 
 /**
@@ -10,6 +11,11 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const originCheck = enforceSameOrigin(request);
+  if (!originCheck.ok) {
+    return NextResponse.json({ error: originCheck.error }, { status: originCheck.status });
+  }
+
   const auth = await requireSuperAdmin();
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
@@ -39,17 +45,20 @@ export async function PATCH(
 
   const { data: pharmacy, error: fetchError } = await auth.admin
     .from('pharmacies')
-    .select('id, name, slug, status, is_active')
+    .select('id, name, slug, status')
     .eq('id', id)
-    .single<{
+    .maybeSingle<{
       id: string;
       name: string;
       slug: string;
       status: string;
-      is_active: boolean;
     }>();
 
-  if (fetchError || !pharmacy) {
+  if (fetchError) {
+    console.error('[pharmacy-status] lookup failed:', fetchError.code, fetchError.message);
+    return NextResponse.json({ error: 'Unable to load pharmacy record.' }, { status: 500 });
+  }
+  if (!pharmacy) {
     return NextResponse.json({ error: 'Pharmacy not found.' }, { status: 404 });
   }
 
@@ -57,16 +66,15 @@ export async function PATCH(
     .from('pharmacies')
     .update({
       status: nextStatus,
-      is_active: nextIsActive,
-      onboarding_status: nextIsActive ? 'active' : 'suspended',
       updated_at: new Date().toISOString(),
     })
     .eq('id', id)
-    .select('id, name, slug, status, is_active, onboarding_status, updated_at')
+    .select('id, name, slug, status, updated_at')
     .single();
 
   if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 400 });
+    console.error('[pharmacy-status] update failed:', updateError.message);
+    return NextResponse.json({ error: 'Unable to update pharmacy status.' }, { status: 400 });
   }
 
   await writeServerAuditLog(auth.admin, {
