@@ -27,12 +27,13 @@ import {
   Input,
   LoadingState,
   Modal,
+  Select,
   StatCard,
   Textarea,
   Title,
 } from "@/components/ui";
 import { repositories } from "@/lib/repositories";
-import { Medicine, Pharmacy, UserAccount } from "@/lib/types";
+import { Medicine, Pharmacy, PharmacyType, UserAccount } from "@/lib/types";
 import {
   computeProfileCompleteness,
   daysUntil,
@@ -66,9 +67,21 @@ function DashboardContent() {
 
   const [addPharmacyOpen, setAddPharmacyOpen] = useState(false);
   const [phSlugManuallyEdited, setPhSlugManuallyEdited] = useState(false);
-  const [phForm, setPhForm] = useState({
+  const [phForm, setPhForm] = useState<{
+    name: string;
+    slug: string;
+    pharmacyType: "" | PharmacyType;
+    address: string;
+    city: string;
+    state: string;
+    phone: string;
+    email: string;
+    openingHours: string;
+    about: string;
+  }>({
     name: "",
     slug: "",
+    pharmacyType: "",
     address: "",
     city: "",
     state: "Uttar Pradesh",
@@ -163,6 +176,11 @@ function DashboardContent() {
     const parsed = validatePharmacyProfile(candidate);
     const nextErrors: Record<string, string> = parsed.success ? {} : { ...parsed.errors };
 
+    if (phForm.pharmacyType !== "retail" && phForm.pharmacyType !== "hospital") {
+      nextErrors.pharmacyType =
+        "Select a pharmacy type (Retail Pharmacy or Hospital Pharmacy).";
+    }
+
     if (
       cleanedSlug &&
       pharmacies.some((p) => p.slug.toLowerCase() === cleanedSlug.toLowerCase())
@@ -170,18 +188,23 @@ function DashboardContent() {
       nextErrors.slug = "This slug is already in use. Please choose a different slug.";
     }
 
-    if (Object.keys(nextErrors).length > 0 || !parsed.success) {
+    if (
+      Object.keys(nextErrors).length > 0 ||
+      !parsed.success ||
+      (phForm.pharmacyType !== "retail" && phForm.pharmacyType !== "hospital")
+    ) {
       setPhErrors(nextErrors);
       if (cleanedSlug !== phForm.slug) {
         setPhForm((p) => ({ ...p, slug: cleanedSlug }));
       }
       return;
     }
+    const selectedPharmacyType: PharmacyType = phForm.pharmacyType;
     setPhErrors({});
     setSavingPh(true);
     try {
       const created = await repositories.pharmacies.create(
-        parsed.data,
+        { ...parsed.data, pharmacyType: selectedPharmacyType },
         { actorRoleId: "super_admin" },
       );
       await logAction({
@@ -190,12 +213,13 @@ function DashboardContent() {
         module: "pharmacy",
         entityType: "pharmacy",
         entityId: created.id,
-        summary: `Created pharmacy "${created.name}" (ID: ${created.id}, slug: /${created.slug}).`,
+        summary: `Created ${selectedPharmacyType === "hospital" ? "hospital" : "retail"} pharmacy "${created.name}" (ID: ${created.id}, slug: /${created.slug}).`,
         newValue: {
           id: created.id,
           name: created.name,
           slug: created.slug,
           city: created.city,
+          pharmacyType: selectedPharmacyType,
         },
       });
       await refreshWorkspace();
@@ -204,6 +228,7 @@ function DashboardContent() {
       setPhForm({
         name: "",
         slug: "",
+        pharmacyType: "",
         address: "",
         city: "",
         state: "Uttar Pradesh",
@@ -544,6 +569,28 @@ function DashboardContent() {
                 autoCorrect="off"
                 spellCheck={false}
               />
+            </Field>
+            <Field
+              label="Pharmacy Type"
+              error={phErrors.pharmacyType}
+              required
+              className="sm:col-span-2"
+            >
+              <Select
+                value={phForm.pharmacyType}
+                onChange={(e) => {
+                  const nextType = e.target.value as "" | PharmacyType;
+                  setPhForm((p) => ({ ...p, pharmacyType: nextType }));
+                  if (phErrors.pharmacyType) {
+                    setPhErrors((prev) => ({ ...prev, pharmacyType: "" }));
+                  }
+                }}
+                aria-label="Pharmacy Type"
+              >
+                <option value="">Select pharmacy type...</option>
+                <option value="retail">Retail Pharmacy</option>
+                <option value="hospital">Hospital Pharmacy</option>
+              </Select>
             </Field>
             <Field
               label="Address"

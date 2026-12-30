@@ -94,6 +94,7 @@ export interface StockPublicationInfo {
   frequency: 'weekly' | 'fortnightly' | 'monthly';
   lastPublishedAt: string | null;
   nextDueAt: string | null;
+  publishSourceNote?: string | null;
 }
 
 export interface WebsiteSettings {

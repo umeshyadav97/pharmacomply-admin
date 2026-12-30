@@ -22,6 +22,7 @@ import {
   Badge,
   Btn,
   Card,
+  ConfirmDialog,
   Field,
   Input,
   LoadingState,
@@ -32,6 +33,7 @@ import {
 import { repositories } from '@/lib/repositories';
 import {
   Pharmacist,
+  PharmacyType,
   StockPublicationInfo,
   WebsiteSettings,
 } from '@/lib/types';
@@ -219,7 +221,13 @@ function WebsiteSettingsContent() {
   const [copied, setCopied] = useState(false);
   const [primaryPharmacist, setPrimaryPharmacist] = useState<Pharmacist | null>(null);
   const [serverPublication, setServerPublication] = useState<StockPublicationInfo | null>(null);
+  const [publishingStock, setPublishingStock] = useState<'publish' | 'unpublish' | null>(null);
   const [serverHospitalFlag, setServerHospitalFlag] = useState<boolean | null>(null);
+  const [serverPharmacyType, setServerPharmacyType] = useState<PharmacyType | null>(null);
+  const [classificationChoice, setClassificationChoice] = useState<PharmacyType>('retail');
+  const [confirmClassificationOpen, setConfirmClassificationOpen] = useState(false);
+  const [savingClassification, setSavingClassification] = useState(false);
+  const [hospitalPricingWarning, setHospitalPricingWarning] = useState<string | null>(null);
 
   // Track which pharmacy has been loaded so saving one section doesn't clobber the other's pending edits.
   const loadedPharmacyIdRef = useRef<string | null>(null);
@@ -237,6 +245,11 @@ function WebsiteSettingsContent() {
     let active = true;
 
     setSlugError(null);
+    setHospitalPricingWarning(null);
+    const initialType: PharmacyType =
+      activePharmacy.pharmacyType === 'hospital' ? 'hospital' : 'retail';
+    setClassificationChoice(initialType);
+    setServerPharmacyType(null);
     const initialPharmacyInfo = pickPharmacyInfo(activePharmacy.slug, activePharmacy.website);
     const initialStockDisplay = pickStockDisplay(activePharmacy.website);
     setPharmacyForm(initialPharmacyInfo);
@@ -267,6 +280,10 @@ function WebsiteSettingsContent() {
         })
         .then((payload) => {
           if (!active || !payload) return;
+          const loadedType: PharmacyType =
+            payload.pharmacyType === 'hospital' ? 'hospital' : 'retail';
+          setServerPharmacyType(loadedType);
+          setClassificationChoice(loadedType);
           setServerHospitalFlag(
             payload.pharmacyType === 'hospital' ||
               Boolean(payload.requiresHospitalPriceDisclosure),
@@ -306,9 +323,14 @@ function WebsiteSettingsContent() {
     [stockForm, savedStockDisplay],
   );
 
+  const currentSavedPharmacyType: PharmacyType =
+    serverPharmacyType ??
+    (activePharmacy?.pharmacyType === 'hospital' ? 'hospital' : 'retail');
+  const isClassificationDirty = classificationChoice !== currentSavedPharmacyType;
+
   const isHospitalPharmacy =
     serverHospitalFlag ??
-    (activePharmacy?.pharmacyType === 'hospital' ||
+    (currentSavedPharmacyType === 'hospital' ||
       Boolean(activePharmacy?.requiresHospitalPriceDisclosure));
 
   const stockPublication: StockPublicationInfo = useMemo(
@@ -584,6 +606,147 @@ function WebsiteSettingsContent() {
     }
   };
 
+  // Pharmacy-level weekly stock publication action (`publish` or `unpublish`).
+  const handleStockPublication = async (action: 'publish' | 'unpublish') => {
+    if (!canManage || !activePharmacyId) return;
+    setPublishingStock(action);
+    try {
+      if (session?.provider === 'supabase') {
+        const res = await fetch(
+          `/api/admin/pharmacies/${encodeURIComponent(activePharmacyId)}/publish-stock`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+          },
+        );
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          stockPublication?: StockPublicationInfo;
+        };
+        if (!res.ok || !body.stockPublication) {
+          throw new Error(body.error || 'Unable to update stock publication status.');
+        }
+        setServerPublication(body.stockPublication);
+        await refreshWorkspace();
+      } else {
+        const now = new Date().toISOString();
+        setServerPublication((prev) => ({
+          status: action === 'publish' ? 'published' : 'unpublished',
+          frequency: prev?.frequency ?? 'weekly',
+          lastPublishedAt: action === 'publish' ? now : prev?.lastPublishedAt ?? null,
+          nextDueAt: null,
+          publishSourceNote:
+            action === 'publish'
+              ? 'Published in local demo mode.'
+              : 'Unpublished in local demo mode.',
+        }));
+      }
+
+      toast.success(
+        action === 'publish' ? 'Stock published' : 'Stock unpublished',
+        action === 'publish'
+          ? `${activePharmacy.name}’s published medicines are now marked live.`
+          : `${activePharmacy.name}’s stock disclosure is now hidden. Existing records are retained.`,
+      );
+    } catch (err) {
+      toast.error(
+        action === 'publish' ? 'Publish failed' : 'Unpublish failed',
+        err instanceof Error ? err.message : 'Unable to update stock publication status.',
+      );
+    } finally {
+      setPublishingStock(null);
+    }
+  };
+
+  const handleConfirmClassificationSave = async () => {
+    if (!isRealSuperAdmin || !activePharmacyId || !activePharmacy) return;
+    if (classificationChoice !== 'retail' && classificationChoice !== 'hospital') return;
+
+    setSavingClassification(true);
+    setHospitalPricingWarning(null);
+    try {
+      if (session?.provider === 'supabase') {
+        const res = await fetch(
+          `/api/admin/pharmacies/${encodeURIComponent(activePharmacyId)}/website`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              section: 'classification',
+              pharmacyType: classificationChoice,
+            }),
+          },
+        );
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          pharmacyType?: PharmacyType;
+          missingHospitalFieldsCount?: number;
+          totalMedicines?: number;
+        };
+        if (!res.ok || !body.pharmacyType) {
+          throw new Error(body.error || 'Unable to update pharmacy classification.');
+        }
+        const savedType: PharmacyType =
+          body.pharmacyType === 'hospital' ? 'hospital' : 'retail';
+        setServerPharmacyType(savedType);
+        setClassificationChoice(savedType);
+        setServerHospitalFlag(savedType === 'hospital');
+        await refreshWorkspace();
+        setConfirmClassificationOpen(false);
+
+        if (
+          savedType === 'hospital' &&
+          (body.missingHospitalFieldsCount ?? 0) > 0
+        ) {
+          const warning = `${body.missingHospitalFieldsCount} of ${body.totalMedicines ?? 0} existing medicine record(s) are missing required hospital details (manufacturer, brand, generic name, PTR, or PTC). Complete them in Medicine Management before publishing.`;
+          setHospitalPricingWarning(warning);
+          toast.warning('Switched to Hospital Pharmacy', warning);
+        } else {
+          toast.success(
+            'Pharmacy classification updated',
+            `${activePharmacy.name} is now set to ${
+              savedType === 'hospital' ? 'Hospital Pharmacy' : 'Retail Pharmacy'
+            }.`,
+          );
+        }
+      } else {
+        await repositories.pharmacies.updateProfile(
+          activePharmacyId,
+          { pharmacyType: classificationChoice },
+          { actorRoleId: 'super_admin' },
+        );
+        await logAction({
+          pharmacyId: activePharmacyId,
+          action: 'pharmacy.classification_updated',
+          module: 'website',
+          entityType: 'pharmacy',
+          entityId: activePharmacyId,
+          summary: `Changed pharmacy classification for "${activePharmacy.name}" from ${currentSavedPharmacyType} to ${classificationChoice}.`,
+          previousValue: { pharmacyType: currentSavedPharmacyType },
+          newValue: { pharmacyType: classificationChoice },
+        });
+        setServerPharmacyType(classificationChoice);
+        setServerHospitalFlag(classificationChoice === 'hospital');
+        await refreshWorkspace();
+        setConfirmClassificationOpen(false);
+        toast.success(
+          'Pharmacy classification updated',
+          `${activePharmacy.name} is now set to ${
+            classificationChoice === 'hospital' ? 'Hospital Pharmacy' : 'Retail Pharmacy'
+          }.`,
+        );
+      }
+    } catch (err) {
+      toast.error(
+        'Classification update failed',
+        err instanceof Error ? err.message : 'Unable to update pharmacy classification.',
+      );
+    } finally {
+      setSavingClassification(false);
+    }
+  };
+
   return (
     <>
       <Title
@@ -608,7 +771,98 @@ function WebsiteSettingsContent() {
       />
 
       <div className="grid gap-6 xl:grid-cols-[1.4fr_1fr]">
-        <Card className="space-y-6">
+        <div className="space-y-6">
+          {/* INDEPENDENT CARD: Pharmacy Classification (Super Admin -> public.pharmacies.pharmacy_type) */}
+          <Card className="space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[#123b33]">Pharmacy Classification</h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Single source of truth stored on <code>public.pharmacies.pharmacy_type</code>.
+                  Determines applicable public disclosure requirements and medicine entry fields.
+                </p>
+              </div>
+              <Badge dot tone={currentSavedPharmacyType === 'hospital' ? 'blue' : 'teal'}>
+                Current:{' '}
+                {currentSavedPharmacyType === 'hospital'
+                  ? 'Hospital Pharmacy'
+                  : 'Retail Pharmacy'}
+              </Badge>
+            </div>
+
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <label
+                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3.5 text-xs transition-colors ${
+                  classificationChoice === 'retail'
+                    ? 'border-brand-500 bg-brand-50/70 text-[#123b33]'
+                    : 'border-[#e4ece8] bg-white text-slate-600 hover:bg-[#f8fbf9]'
+                } ${!isRealSuperAdmin ? 'cursor-not-allowed opacity-70' : ''}`}
+              >
+                <input
+                  type="radio"
+                  name="pharmacy_classification"
+                  value="retail"
+                  checked={classificationChoice === 'retail'}
+                  disabled={!isRealSuperAdmin || savingClassification}
+                  onChange={() => setClassificationChoice('retail')}
+                  className="mt-0.5 h-4 w-4 accent-brand-600"
+                />
+                <div>
+                  <b className="block text-[#123b33]">Retail Pharmacy</b>
+                  <span className="mt-0.5 block text-[11px] text-slate-500">
+                    Standard pharmacy info, licence, pharmacist, and weekly stock availability.
+                  </span>
+                </div>
+              </label>
+
+              <label
+                className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3.5 text-xs transition-colors ${
+                  classificationChoice === 'hospital'
+                    ? 'border-brand-500 bg-brand-50/70 text-[#123b33]'
+                    : 'border-[#e4ece8] bg-white text-slate-600 hover:bg-[#f8fbf9]'
+                } ${!isRealSuperAdmin ? 'cursor-not-allowed opacity-70' : ''}`}
+              >
+                <input
+                  type="radio"
+                  name="pharmacy_classification"
+                  value="hospital"
+                  checked={classificationChoice === 'hospital'}
+                  disabled={!isRealSuperAdmin || savingClassification}
+                  onChange={() => setClassificationChoice('hospital')}
+                  className="mt-0.5 h-4 w-4 accent-brand-600"
+                />
+                <div>
+                  <b className="block text-[#123b33]">Hospital Pharmacy</b>
+                  <span className="mt-0.5 block text-[11px] text-slate-500">
+                    Includes hospital medicine disclosures (manufacturer, brand, generic, PTR, PTC).
+                  </span>
+                </div>
+              </label>
+            </div>
+
+            {hospitalPricingWarning && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-5 text-amber-900">
+                <b>Incomplete hospital medicine details:</b> {hospitalPricingWarning}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eef3f1] pt-3">
+              <span className="text-[11px] text-slate-400">
+                Does not alter UUID, slug, owner assignment, medicines, or existing website settings.
+              </span>
+              {isRealSuperAdmin && (
+                <Btn
+                  size="sm"
+                  disabled={!isClassificationDirty || savingClassification}
+                  onClick={() => setConfirmClassificationOpen(true)}
+                >
+                  Save Pharmacy Type
+                </Btn>
+              )}
+            </div>
+          </Card>
+
+          <Card className="space-y-6">
           {/* INDEPENDENT FORM 1: Pharmacy Information (Visibility + Disclosures + Contact) */}
           <form onSubmit={handleSavePharmacyInfo} className="space-y-6">
             <section className="space-y-4">
@@ -963,6 +1217,7 @@ function WebsiteSettingsContent() {
             government-approved.
           </p>
         </Card>
+        </div>
 
         {/* Right Column */}
         <div className="space-y-5">
@@ -1034,6 +1289,34 @@ function WebsiteSettingsContent() {
               Reflects the weekly stock publication record. Stock is never marked published merely
               because medicine records exist.
             </p>
+            {stockPublication.publishSourceNote && (
+              <p className="mt-1.5 text-[11px] leading-4 text-slate-500">
+                Note: {stockPublication.publishSourceNote}
+              </p>
+            )}
+            {canManage && (
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Btn
+                  size="sm"
+                  loading={publishingStock === 'publish'}
+                  disabled={publishingStock !== null}
+                  onClick={() => void handleStockPublication('publish')}
+                >
+                  {stockPublication.status === 'published' ? 'Republish stock' : 'Publish stock'}
+                </Btn>
+                {stockPublication.status === 'published' && (
+                  <Btn
+                    size="sm"
+                    secondary
+                    loading={publishingStock === 'unpublish'}
+                    disabled={publishingStock !== null}
+                    onClick={() => void handleStockPublication('unpublish')}
+                  >
+                    Unpublish stock
+                  </Btn>
+                )}
+              </div>
+            )}
           </Card>
 
           <Card>
@@ -1125,6 +1408,26 @@ function WebsiteSettingsContent() {
           </Card>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmClassificationOpen}
+        onClose={() => {
+          if (!savingClassification) setConfirmClassificationOpen(false);
+        }}
+        onConfirm={handleConfirmClassificationSave}
+        loading={savingClassification}
+        title="Change pharmacy classification"
+        confirmLabel="Confirm & Save Pharmacy Type"
+        message={`Change "${activePharmacy.name}" from ${
+          currentSavedPharmacyType === 'hospital' ? 'Hospital Pharmacy' : 'Retail Pharmacy'
+        } to ${
+          classificationChoice === 'hospital' ? 'Hospital Pharmacy' : 'Retail Pharmacy'
+        }? Changing the pharmacy type changes the applicable public website disclosure requirements (${
+          classificationChoice === 'hospital'
+            ? 'manufacturer, brand, generic name, PTR, and PTC disclosures where applicable'
+            : 'standard pharmacy info, licence, pharmacist, and weekly stock availability'
+        }). The pharmacy UUID, slug, owner assignment, existing medicine records, and saved website settings will not be deleted or altered. Incomplete hospital pricing data will never be auto-published.`}
+      />
     </>
   );
 }

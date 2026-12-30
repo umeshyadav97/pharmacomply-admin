@@ -29,13 +29,14 @@ import {
   Title,
 } from '@/components/ui';
 import { repositories } from '@/lib/repositories';
-import { Pharmacy, UserAccount } from '@/lib/types';
+import { Pharmacy, PharmacyType, UserAccount } from '@/lib/types';
 import { formatDate, getLicenseStatus, sanitizeSlugTyping, slugify } from '@/lib/utils';
 import { validatePharmacyProfile, validatePharmacySlug } from '@/lib/validation/schemas';
 
 interface PharmacyFormState {
   name: string;
   slug: string;
+  pharmacyType: '' | PharmacyType;
   address: string;
   city: string;
   state: string;
@@ -48,6 +49,7 @@ interface PharmacyFormState {
 const emptyForm: PharmacyFormState = {
   name: '',
   slug: '',
+  pharmacyType: '',
   address: '',
   city: '',
   state: 'Uttar Pradesh',
@@ -151,6 +153,7 @@ function PharmaciesContent() {
     setForm({
       name: pharmacy.name,
       slug: pharmacy.slug,
+      pharmacyType: pharmacy.pharmacyType === 'hospital' ? 'hospital' : 'retail',
       address: pharmacy.address,
       city: pharmacy.city,
       state: pharmacy.state,
@@ -171,6 +174,10 @@ function PharmaciesContent() {
     const parsed = validatePharmacyProfile(candidate);
     const nextErrors: Record<string, string> = parsed.success ? {} : { ...parsed.errors };
 
+    if (form.pharmacyType !== 'retail' && form.pharmacyType !== 'hospital') {
+      nextErrors.pharmacyType = 'Select a pharmacy type (Retail Pharmacy or Hospital Pharmacy).';
+    }
+
     if (
       cleanedSlug &&
       pharmacies.some(
@@ -180,7 +187,11 @@ function PharmaciesContent() {
       nextErrors.slug = 'This slug is already in use. Please choose a different slug.';
     }
 
-    if (Object.keys(nextErrors).length > 0 || !parsed.success) {
+    if (
+      Object.keys(nextErrors).length > 0 ||
+      !parsed.success ||
+      (form.pharmacyType !== 'retail' && form.pharmacyType !== 'hospital')
+    ) {
       setErrors(nextErrors);
       if (cleanedSlug !== form.slug) {
         setForm((f) => ({ ...f, slug: cleanedSlug }));
@@ -188,13 +199,15 @@ function PharmaciesContent() {
       return;
     }
 
+    const selectedPharmacyType: PharmacyType = form.pharmacyType;
+
     setErrors({});
     setSaving(true);
     try {
       if (editing) {
         const updated = await repositories.pharmacies.updateProfile(
           editing.id,
-          parsed.data,
+          { ...parsed.data, pharmacyType: selectedPharmacyType },
           { actorRoleId: 'super_admin' },
         );
         await logAction({
@@ -203,12 +216,12 @@ function PharmaciesContent() {
           module: 'pharmacy',
           entityType: 'pharmacy',
           entityId: updated.id,
-          summary: `Updated pharmacy "${updated.name}" (slug: /${updated.slug}).`,
+          summary: `Updated pharmacy "${updated.name}" (slug: /${updated.slug}, type: ${updated.pharmacyType ?? selectedPharmacyType}).`,
         });
-        toast.success('Pharmacy updated', `${updated.name} saved locally.`);
+        toast.success('Pharmacy updated', `${updated.name} saved.`);
       } else {
         const created = await repositories.pharmacies.create(
-          parsed.data,
+          { ...parsed.data, pharmacyType: selectedPharmacyType },
           { actorRoleId: 'super_admin' },
         );
         await logAction({
@@ -217,11 +230,12 @@ function PharmaciesContent() {
           module: 'pharmacy',
           entityType: 'pharmacy',
           entityId: created.id,
-          summary: `Registered pharmacy "${created.name}" (ID: ${created.id}, slug: /${created.slug}).`,
+          summary: `Registered ${selectedPharmacyType === 'hospital' ? 'hospital' : 'retail'} pharmacy "${created.name}" (ID: ${created.id}, slug: /${created.slug}).`,
           newValue: {
             id: created.id,
             name: created.name,
             slug: created.slug,
+            pharmacyType: selectedPharmacyType,
           },
         });
         toast.success(
@@ -372,8 +386,11 @@ function PharmaciesContent() {
                   return (
                     <tr key={p.id} className="hover:bg-[#fafcfb]">
                       <td className="px-5 py-3.5">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <b className="text-[#123b33]">{p.name}</b>
+                          <Badge tone={p.pharmacyType === 'hospital' ? 'blue' : 'slate'}>
+                            {p.pharmacyType === 'hospital' ? 'Hospital' : 'Retail'}
+                          </Badge>
                           {isSelected && <Badge tone="teal">Active workspace</Badge>}
                         </div>
                         <div className="mt-0.5 font-mono text-[11px] text-slate-400">
@@ -527,6 +544,28 @@ function PharmaciesContent() {
               autoCorrect="off"
               spellCheck={false}
             />
+          </Field>
+          <Field
+            label="Pharmacy Type"
+            error={errors.pharmacyType}
+            required
+            className="sm:col-span-2"
+          >
+            <Select
+              value={form.pharmacyType}
+              onChange={(e) => {
+                const nextType = e.target.value as '' | PharmacyType;
+                setForm((f) => ({ ...f, pharmacyType: nextType }));
+                if (errors.pharmacyType) {
+                  setErrors((prev) => ({ ...prev, pharmacyType: '' }));
+                }
+              }}
+              aria-label="Pharmacy Type"
+            >
+              <option value="">Select pharmacy type...</option>
+              <option value="retail">Retail Pharmacy</option>
+              <option value="hospital">Hospital Pharmacy</option>
+            </Select>
           </Field>
           <Field label="Address" error={errors.address} required className="sm:col-span-2">
             <Input

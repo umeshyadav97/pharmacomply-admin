@@ -36,8 +36,8 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
       supabase.from('drug_licences').select('*'),
       supabase
         .from('stock_publications')
-        .select('pharmacy_id, status, frequency, last_published_at, next_due_at')
-        .order('created_at', { ascending: false }),
+        .select('pharmacy_id, is_published, last_published_at, publish_source_note')
+        .order('updated_at', { ascending: false }),
       supabase.from('profiles').select('id, pharmacy_id').eq('role', 'pharmacy_owner'),
     ]);
 
@@ -63,18 +63,14 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
       for (const p of (publicationsRes.data ?? []) as Array<Record<string, unknown>>) {
         const pid = String(p.pharmacy_id);
         if (!pubByPharmacy.has(pid)) {
-          const status = p.status;
-          const freq = p.frequency;
           pubByPharmacy.set(pid, {
-            status:
-              status === 'published' || status === 'draft' || status === 'overdue'
-                ? status
-                : 'unpublished',
-            frequency:
-              freq === 'fortnightly' || freq === 'monthly' ? freq : 'weekly',
+            status: p.is_published === true ? 'published' : 'unpublished',
+            frequency: 'weekly',
             lastPublishedAt:
               typeof p.last_published_at === 'string' ? p.last_published_at : null,
-            nextDueAt: typeof p.next_due_at === 'string' ? p.next_due_at : null,
+            nextDueAt: null,
+            publishSourceNote:
+              typeof p.publish_source_note === 'string' ? p.publish_source_note : null,
           });
         }
       }
@@ -141,6 +137,10 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
     const slugErr = validatePharmacySlug(slug);
     if (slugErr) throw new Error(slugErr);
 
+    if (input.pharmacyType !== 'retail' && input.pharmacyType !== 'hospital') {
+      throw new Error('Pharmacy type must be "retail" or "hospital".');
+    }
+
     const supabase = createSupabase();
     const { data: existing } = await supabase
       .from('pharmacies')
@@ -165,7 +165,7 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
         opening_hours: input.openingHours.trim(),
         description: input.about?.trim() || null,
         status: 'active',
-        pharmacy_type: 'retail',
+        pharmacy_type: input.pharmacyType,
       })
       .select('*')
       .single<Record<string, unknown>>();
@@ -214,6 +214,12 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
       const slugErr = validatePharmacySlug(patch.slug);
       if (slugErr) throw new Error(slugErr);
       updates.slug = patch.slug.trim().toLowerCase();
+    }
+    if (patch.pharmacyType !== undefined && context?.actorRoleId === 'super_admin') {
+      if (patch.pharmacyType !== 'retail' && patch.pharmacyType !== 'hospital') {
+        throw new Error('Pharmacy type must be "retail" or "hospital".');
+      }
+      updates.pharmacy_type = patch.pharmacyType;
     }
 
     const supabase = createSupabase();

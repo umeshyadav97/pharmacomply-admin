@@ -61,6 +61,7 @@ export class LocalPharmacyRepository implements PharmacyRepository {
           : generateId('ph')),
       name: input.name,
       slug: input.slug.toLowerCase(),
+      pharmacyType: input.pharmacyType,
       ownerId: input.ownerId ?? null,
       address: input.address,
       city: input.city,

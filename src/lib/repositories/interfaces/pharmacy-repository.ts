@@ -1,9 +1,10 @@
-import { DrugLicense, Pharmacy, SystemRoleId, WebsiteSettings } from '@/lib/types';
+import { DrugLicense, Pharmacy, PharmacyType, SystemRoleId, WebsiteSettings } from '@/lib/types';
 
 export interface CreatePharmacyInput {
   id?: string; // Optional custom pharmacy ID assigned by Super Admin
   name: string;
   slug: string;
+  pharmacyType: PharmacyType;
   ownerId?: string | null;
   address: string;
   city: string;

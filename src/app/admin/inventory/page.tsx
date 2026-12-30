@@ -24,6 +24,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  Globe,
   Info,
   Package,
   Plus,
@@ -33,6 +34,7 @@ import {
 } from "lucide-react";
 import { AnimatedNumber } from "@/components/animated-number";
 import { useWorkspace } from "@/components/auth-provider";
+import { InventoryImportModal } from "@/components/inventory-import-modal";
 import { PermissionGuard } from "@/components/permission-guard";
 import { useToast } from "@/components/toast-provider";
 import {
@@ -143,6 +145,7 @@ function InventoryContent() {
   const searchParams = useSearchParams();
   const handledQueryRef = useRef<string | null>(null);
   const {
+    session,
     activePharmacy,
     activePharmacyId,
     permissions,
@@ -160,8 +163,25 @@ function InventoryContent() {
   const [statusFilter, setStatusFilter] = useState<
     "all" | MedicineAvailability
   >("all");
+  const [publicationFilter, setPublicationFilter] = useState<
+    "all" | "published" | "unpublished"
+  >("all");
   const [page, setPage] = useState(1);
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [stockPublicationActive, setStockPublicationActive] = useState<
+    boolean | null
+  >(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [bulkPubAction, setBulkPubAction] = useState<null | {
+    scope: "selected" | "all_unpublished" | "all_published";
+    isPublished: boolean;
+    count: number;
+    title: string;
+    message: string;
+    confirmLabel: string;
+  }>(null);
+  const [bulkPublishing, setBulkPublishing] = useState(false);
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) =>
@@ -198,6 +218,9 @@ function InventoryContent() {
   const [importSummary, setImportSummary] = useState<BulkImportResult | null>(
     null,
   );
+  const [csvPublishChoice, setCsvPublishChoice] = useState<"yes" | "no" | null>(
+    null,
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const canCreate = can("inventory.create");
@@ -226,6 +249,7 @@ function InventoryContent() {
     if (!activePharmacyId) {
       setRawMedicines([]);
       setAllBatches([]);
+      setStockPublicationActive(null);
       setLoading(false);
       return;
     }
@@ -237,10 +261,31 @@ function InventoryContent() {
       ]);
       setRawMedicines(meds);
       setAllBatches(batches);
+      setSelectedIds((prev) =>
+        prev.filter((id) => meds.some((m) => m.id === id)),
+      );
+
+      if (session?.provider === "supabase") {
+        try {
+          const res = await fetch(
+            `/api/admin/inventory/publication?pharmacyId=${encodeURIComponent(activePharmacyId)}`,
+          );
+          if (res.ok) {
+            const data = (await res.json()) as {
+              stockPublicationActive?: boolean;
+            };
+            setStockPublicationActive(Boolean(data.stockPublicationActive));
+          }
+        } catch {
+          // Non-blocking indicator lookup
+        }
+      } else {
+        setStockPublicationActive(null);
+      }
     } finally {
       setLoading(false);
     }
-  }, [activePharmacyId]);
+  }, [activePharmacyId, session?.provider]);
 
   useEffect(() => {
     load();
@@ -294,9 +339,12 @@ function InventoryContent() {
         matchesBatch;
       const matchesStatus =
         statusFilter === "all" || item.status === statusFilter;
-      return matchesQuery && matchesStatus;
+      const matchesPublication =
+        publicationFilter === "all" ||
+        (publicationFilter === "published" ? item.isPublic : !item.isPublic);
+      return matchesQuery && matchesStatus && matchesPublication;
     });
-  }, [rows, search, statusFilter]);
+  }, [rows, search, statusFilter, publicationFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -308,7 +356,11 @@ function InventoryContent() {
 
   useEffect(() => {
     setPage(1);
-  }, [search, statusFilter, activePharmacyId]);
+  }, [search, statusFilter, publicationFilter, activePharmacyId]);
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [activePharmacyId]);
 
   const openAddModal = useCallback(() => {
     if (!canCreate) {
@@ -571,6 +623,7 @@ function InventoryContent() {
     setImportPreview(null);
     setImportSummary(null);
     setImportTab("all");
+    setCsvPublishChoice(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
     setImportOpen(true);
   };
@@ -595,14 +648,25 @@ function InventoryContent() {
   };
 
   const handleConfirmImport = async () => {
-    if (!canImport || !activePharmacyId || !importPreview) return;
+    if (
+      !canImport ||
+      !activePharmacyId ||
+      !importPreview ||
+      csvPublishChoice === null
+    )
+      return;
     const validRows = importPreview.rows.filter((r) => r.status === "valid");
     if (!validRows.length) return;
+    const shouldPublish = csvPublishChoice === "yes";
     setImporting(true);
     try {
       const result = await repositories.medicines.bulkImport(
         activePharmacyId,
-        validRows.map((r) => ({ ...r.data, rowNumber: r.rowNumber })),
+        validRows.map((r) => ({
+          ...r.data,
+          isPublic: shouldPublish,
+          rowNumber: r.rowNumber,
+        })),
         actionContext,
       );
       setImportSummary(result);
@@ -612,12 +676,12 @@ function InventoryContent() {
         module: "inventory",
         entityType: "medicine",
         entityId: activePharmacyId,
-        summary: `CSV import (${importFileName}): ${result.imported.length} imported, ${result.skippedDuplicates.length + importPreview.summary.duplicate} duplicates skipped.`,
+        summary: `CSV import (${importFileName}): ${result.imported.length} imported (${shouldPublish ? "published" : "unpublished"}), ${result.skippedDuplicates.length + importPreview.summary.duplicate} duplicates skipped.`,
       });
       await load();
       toast.success(
         "CSV import complete",
-        `Imported ${result.imported.length} medicines.`,
+        `Imported ${result.imported.length} medicines (${shouldPublish ? "published" : "unpublished"}).`,
       );
     } catch (err) {
       toast.error(
@@ -629,6 +693,167 @@ function InventoryContent() {
     }
   };
 
+  const applyPublicationUpdate = async (
+    scope: "selected" | "all_unpublished" | "all_published",
+    isPublished: boolean,
+    medicineIds?: string[],
+  ): Promise<{ updatedCount: number; stockPublicationActive: boolean | null }> => {
+    if (!activePharmacyId) {
+      return { updatedCount: 0, stockPublicationActive };
+    }
+
+    if (session?.provider === "supabase") {
+      const res = await fetch("/api/admin/inventory/publication", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pharmacyId: activePharmacyId,
+          scope,
+          isPublished,
+          ...(scope === "selected" ? { medicineIds } : {}),
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        updatedCount?: number;
+        stockPublicationActive?: boolean;
+      };
+      if (!res.ok) {
+        throw new Error(body.error || "Unable to update publication status.");
+      }
+
+      const idSet = new Set(medicineIds ?? []);
+      setRawMedicines((prev) =>
+        prev.map((m) => {
+          if (scope === "selected") {
+            return idSet.has(m.id) ? { ...m, isPublic: isPublished } : m;
+          }
+          if (scope === "all_unpublished") {
+            return !m.isPublic ? { ...m, isPublic: true } : m;
+          }
+          return m.isPublic ? { ...m, isPublic: false } : m;
+        }),
+      );
+      if (typeof body.stockPublicationActive === "boolean") {
+        setStockPublicationActive(body.stockPublicationActive);
+      }
+      return {
+        updatedCount: body.updatedCount ?? 0,
+        stockPublicationActive:
+          typeof body.stockPublicationActive === "boolean"
+            ? body.stockPublicationActive
+            : stockPublicationActive,
+      };
+    }
+
+    // Local Demo Mode fallback
+    const targets = rows.filter((m) => {
+      if (scope === "selected") return (medicineIds ?? []).includes(m.id);
+      if (scope === "all_unpublished") return !m.isPublic;
+      return m.isPublic;
+    });
+    for (const target of targets) {
+      await repositories.medicines.update(
+        target.id,
+        { isPublic: isPublished },
+        actionContext.expectedPharmacyId,
+        actionContext,
+      );
+    }
+    const targetIds = new Set(targets.map((t) => t.id));
+    setRawMedicines((prev) =>
+      prev.map((m) => (targetIds.has(m.id) ? { ...m, isPublic: isPublished } : m)),
+    );
+    await logAction({
+      pharmacyId: activePharmacyId,
+      action: isPublished
+        ? "inventory.medicines_published"
+        : "inventory.medicines_unpublished",
+      module: "inventory",
+      entityType: "medicine",
+      entityId: targets.length === 1 ? targets[0].id : activePharmacyId,
+      summary: `${isPublished ? "Published" : "Unpublished"} ${targets.length} medicine${targets.length === 1 ? "" : "s"}.`,
+    });
+    return { updatedCount: targets.length, stockPublicationActive: null };
+  };
+
+  const handleToggleSinglePublication = async (item: MedicineWithBatches) => {
+    if (!canUpdate || !activePharmacyId) return;
+    const nextPublished = !item.isPublic;
+    setTogglingId(item.id);
+    try {
+      const result = await applyPublicationUpdate("selected", nextPublished, [
+        item.id,
+      ]);
+      toast.success(
+        nextPublished ? "Medicine published" : "Medicine unpublished",
+        nextPublished && result.stockPublicationActive === false
+          ? `${item.name} is published. Enable pharmacy stock publication in Website Management to show it publicly.`
+          : `${item.name} is now ${nextPublished ? "published" : "unpublished"}.`,
+      );
+    } catch (err) {
+      toast.error(
+        "Update failed",
+        err instanceof Error ? err.message : "Unable to change publication status.",
+      );
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleConfirmBulkPublication = async () => {
+    if (!bulkPubAction || !canUpdate || !activePharmacyId) return;
+    setBulkPublishing(true);
+    try {
+      const result = await applyPublicationUpdate(
+        bulkPubAction.scope,
+        bulkPubAction.isPublished,
+        bulkPubAction.scope === "selected" ? selectedIds : undefined,
+      );
+      if (bulkPubAction.scope === "selected") {
+        setSelectedIds([]);
+      }
+      toast.success(
+        bulkPubAction.isPublished
+          ? "Medicines published"
+          : "Medicines unpublished",
+        bulkPubAction.isPublished && result.stockPublicationActive === false
+          ? `Updated ${result.updatedCount} medicines. Enable pharmacy stock publication in Website Management to make them visible publicly.`
+          : `Updated ${result.updatedCount} medicine${result.updatedCount === 1 ? "" : "s"}.`,
+      );
+      setBulkPubAction(null);
+    } catch (err) {
+      toast.error(
+        "Bulk update failed",
+        err instanceof Error ? err.message : "Unable to update medicines.",
+      );
+    } finally {
+      setBulkPublishing(false);
+    }
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const pageIds = paginated.map((item) => item.id);
+  const allPageSelected =
+    pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id));
+
+  const toggleSelectPage = () => {
+    if (allPageSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const selectAllFiltered = () => {
+    setSelectedIds(filtered.map((item) => item.id));
+  };
+
   if (loading) return <LoadingState label="Loading medicines..." />;
 
   const counts = {
@@ -636,7 +861,15 @@ function InventoryContent() {
     inStock: rows.filter((r) => r.status === "in_stock").length,
     lowStock: rows.filter((r) => r.status === "low_stock").length,
     outOfStock: rows.filter((r) => r.status === "out_of_stock").length,
+    published: rows.filter((r) => r.isPublic).length,
+    unpublished: rows.filter((r) => !r.isPublic).length,
   };
+
+  const selectedItems = rows.filter((r) => selectedIds.includes(r.id));
+  const selectedUnpublishedCount = selectedItems.filter(
+    (r) => !r.isPublic,
+  ).length;
+  const selectedPublishedCount = selectedItems.filter((r) => r.isPublic).length;
 
   const previewRowsFiltered = importPreview
     ? importPreview.rows.filter(
@@ -691,7 +924,7 @@ function InventoryContent() {
             )}
             {canImport && (
               <Btn secondary onClick={openImportModal}>
-                <Upload size={16} /> Import CSV
+                <Upload size={16} /> Import Inventory
               </Btn>
             )}
             {canCreate && (
@@ -781,7 +1014,187 @@ function InventoryContent() {
         </button>
       </div>
 
-      {/* Search */}
+      {/* Publication Management Section */}
+      <Card className="mb-5 !p-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="flex items-center gap-1.5 text-sm font-bold text-[#123b33]">
+                <Globe size={15} className="text-brand-600" />
+                Publication Management
+              </h2>
+              {stockPublicationActive === true && (
+                <Badge dot tone="green">
+                  Website stock published
+                </Badge>
+              )}
+              {stockPublicationActive === false && (
+                <Badge dot tone="amber">
+                  Website stock not published
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-slate-500">
+              Medicines appear publicly only when both the medicine is{" "}
+              <strong>Published</strong> and pharmacy-level stock publication is
+              active.
+            </p>
+          </div>
+
+          {canUpdate && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Btn
+                size="sm"
+                disabled={counts.unpublished === 0}
+                onClick={() =>
+                  setBulkPubAction({
+                    scope: "all_unpublished",
+                    isPublished: true,
+                    count: counts.unpublished,
+                    title: "Publish all unpublished medicines",
+                    confirmLabel: `Publish ${counts.unpublished}`,
+                    message: `Publish all ${counts.unpublished} unpublished medicine${counts.unpublished === 1 ? "" : "s"} for "${activePharmacy?.name ?? "this pharmacy"}"? Already published medicines will stay published.`,
+                  })
+                }
+              >
+                <Eye size={14} /> Publish all unpublished ({counts.unpublished})
+              </Btn>
+              <Btn
+                size="sm"
+                secondary
+                disabled={counts.published === 0}
+                onClick={() =>
+                  setBulkPubAction({
+                    scope: "all_published",
+                    isPublished: false,
+                    count: counts.published,
+                    title: "Unpublish all published medicines",
+                    confirmLabel: `Unpublish ${counts.published}`,
+                    message: `Unpublish all ${counts.published} published medicine${counts.published === 1 ? "" : "s"} for "${activePharmacy?.name ?? "this pharmacy"}"? They will be hidden from the public website immediately without deleting any records.`,
+                  })
+                }
+              >
+                <EyeOff size={14} /> Unpublish all published ({counts.published})
+              </Btn>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-3.5 grid grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setPublicationFilter("all")}
+            className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+              publicationFilter === "all"
+                ? "border-brand-400 bg-brand-50/60"
+                : "border-[#e4ece8] bg-[#fafcfb] hover:border-brand-200"
+            }`}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Total medicines
+            </div>
+            <div className="mt-0.5 text-lg font-bold text-[#123b33]">
+              <AnimatedNumber value={counts.total} />
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPublicationFilter("published")}
+            className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+              publicationFilter === "published"
+                ? "border-emerald-400 bg-emerald-50/70"
+                : "border-[#e4ece8] bg-[#fafcfb] hover:border-emerald-200"
+            }`}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+              Published
+            </div>
+            <div className="mt-0.5 text-lg font-bold text-emerald-800">
+              <AnimatedNumber value={counts.published} />
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPublicationFilter("unpublished")}
+            className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+              publicationFilter === "unpublished"
+                ? "border-amber-400 bg-amber-50/70"
+                : "border-[#e4ece8] bg-[#fafcfb] hover:border-amber-200"
+            }`}
+          >
+            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+              Unpublished
+            </div>
+            <div className="mt-0.5 text-lg font-bold text-amber-800">
+              <AnimatedNumber value={counts.unpublished} />
+            </div>
+          </button>
+        </div>
+
+        {canUpdate && selectedIds.length > 0 && (
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-200 bg-brand-50/60 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-[#123b33]">
+              <b>
+                {selectedIds.length} medicine
+                {selectedIds.length === 1 ? "" : "s"} selected
+              </b>
+              {filtered.length > selectedIds.length && (
+                <button
+                  type="button"
+                  onClick={selectAllFiltered}
+                  className="font-semibold text-brand-700 hover:underline"
+                >
+                  Select all {filtered.length} matching
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="text-slate-500 hover:text-slate-700 hover:underline"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Btn
+                size="sm"
+                disabled={selectedUnpublishedCount === 0}
+                onClick={() =>
+                  setBulkPubAction({
+                    scope: "selected",
+                    isPublished: true,
+                    count: selectedIds.length,
+                    title: "Publish selected medicines",
+                    confirmLabel: `Publish (${selectedIds.length})`,
+                    message: `Publish ${selectedIds.length} selected medicine${selectedIds.length === 1 ? "" : "s"} (${selectedUnpublishedCount} currently unpublished) for "${activePharmacy?.name ?? "this pharmacy"}"?`,
+                  })
+                }
+              >
+                <Eye size={13} /> Publish selected ({selectedIds.length})
+              </Btn>
+              <Btn
+                size="sm"
+                secondary
+                disabled={selectedPublishedCount === 0}
+                onClick={() =>
+                  setBulkPubAction({
+                    scope: "selected",
+                    isPublished: false,
+                    count: selectedIds.length,
+                    title: "Unpublish selected medicines",
+                    confirmLabel: `Unpublish (${selectedIds.length})`,
+                    message: `Unpublish ${selectedIds.length} selected medicine${selectedIds.length === 1 ? "" : "s"} (${selectedPublishedCount} currently published) for "${activePharmacy?.name ?? "this pharmacy"}"?`,
+                  })
+                }
+              >
+                <EyeOff size={13} /> Unpublish selected ({selectedIds.length})
+              </Btn>
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {/* Search & Filters */}
       <Card className="mb-5 !p-3.5">
         <div className="flex flex-col gap-3 sm:flex-row">
           <div className="relative flex-1">
@@ -802,17 +1215,31 @@ function InventoryContent() {
             onChange={(e) =>
               setStatusFilter(e.target.value as "all" | MedicineAvailability)
             }
-            className="sm:w-48"
+            className="sm:w-44"
           >
-            <option value="all">All statuses</option>
+            <option value="all">All stock statuses</option>
             <option value="in_stock">In stock</option>
             <option value="low_stock">Low stock</option>
             <option value="out_of_stock">Out of stock</option>
           </Select>
+          <Select
+            aria-label="Filter by publication status"
+            value={publicationFilter}
+            onChange={(e) =>
+              setPublicationFilter(
+                e.target.value as "all" | "published" | "unpublished",
+              )
+            }
+            className="sm:w-44"
+          >
+            <option value="all">All medicines</option>
+            <option value="published">Published</option>
+            <option value="unpublished">Unpublished</option>
+          </Select>
         </div>
       </Card>
 
-      {/* Clean 5-Column Inventory Table */}
+      {/* Inventory Table with Publication Status & Bulk Selection */}
       <Card className="!p-0 overflow-hidden">
         {paginated.length === 0 ? (
           <EmptyState
@@ -829,14 +1256,26 @@ function InventoryContent() {
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px] text-left text-sm">
+            <table className="w-full min-w-[880px] text-left text-sm">
               <thead className="bg-[#f7faf8] text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-5 py-3.5">Medicine name</th>
+                  {canUpdate && (
+                    <th className="w-10 px-4 py-3.5">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all medicines on this page"
+                        checked={allPageSelected}
+                        onChange={toggleSelectPage}
+                        className="h-4 w-4 rounded border-slate-300 accent-brand-600"
+                      />
+                    </th>
+                  )}
+                  <th className="px-4 py-3.5">Medicine name</th>
                   <th className="px-4 py-3.5">Category</th>
                   <th className="px-4 py-3.5">Available stock</th>
                   <th className="px-4 py-3.5">Unit</th>
                   <th className="px-4 py-3.5">Availability status</th>
+                  <th className="px-4 py-3.5">Public status</th>
                   {(canUpdate || canDelete) && (
                     <th className="px-5 py-3.5 text-right">Actions</th>
                   )}
@@ -845,6 +1284,7 @@ function InventoryContent() {
               <tbody className="divide-y divide-[#eef3f1]">
                 {paginated.map((item) => {
                   const isExpanded = expandedIds.includes(item.id);
+                  const isSelected = selectedIds.includes(item.id);
                   const singleBatch =
                     item.batches.length === 1 ? item.batches[0] : null;
                   const displayBatchNumber =
@@ -854,12 +1294,30 @@ function InventoryContent() {
                   const displayExpiry =
                     singleBatch?.expiryDate || item.expiryDate || "";
                   const expDays = daysUntil(displayExpiry);
-                  const colSpan = canUpdate || canDelete ? 6 : 5;
+                  const colSpan =
+                    6 + (canUpdate ? 1 : 0) + (canUpdate || canDelete ? 1 : 0);
 
                   return (
                     <Fragment key={item.id}>
-                      <tr className="hover:bg-[#fafcfb]">
-                        <td className="px-5 py-3.5">
+                      <tr
+                        className={
+                          isSelected
+                            ? "bg-brand-50/40 hover:bg-brand-50/60"
+                            : "hover:bg-[#fafcfb]"
+                        }
+                      >
+                        {canUpdate && (
+                          <td className="px-4 py-3.5">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${item.name}`}
+                              checked={isSelected}
+                              onChange={() => toggleSelectRow(item.id)}
+                              className="h-4 w-4 rounded border-slate-300 accent-brand-600"
+                            />
+                          </td>
+                        )}
+                        <td className="px-4 py-3.5">
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
@@ -910,9 +1368,38 @@ function InventoryContent() {
                             {formatAvailability(item.status)}
                           </Badge>
                         </td>
+                        <td className="px-4 py-3.5">
+                          <Badge dot tone={item.isPublic ? "green" : "slate"}>
+                            {item.isPublic ? "Published" : "Unpublished"}
+                          </Badge>
+                        </td>
                         {(canUpdate || canDelete) && (
                           <td className="px-5 py-3.5 text-right">
-                            <div className="inline-flex items-center gap-1">
+                            <div className="inline-flex items-center gap-1.5">
+                              {canUpdate && (
+                                <button
+                                  type="button"
+                                  disabled={togglingId === item.id}
+                                  onClick={() =>
+                                    void handleToggleSinglePublication(item)
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                                    item.isPublic
+                                      ? "border-[#dce6e1] bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800"
+                                      : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                  }`}
+                                >
+                                  {item.isPublic ? (
+                                    <>
+                                      <EyeOff size={12} /> Unpublish
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye size={12} /> Publish
+                                    </>
+                                  )}
+                                </button>
+                              )}
                               {canUpdate && (
                                 <button
                                   type="button"
@@ -1466,9 +1953,21 @@ function InventoryContent() {
         </form>
       </Modal>
 
-      {/* Bulk CSV Import Modal */}
+      {/* Flexible Inventory Import Modal (Supabase mode: XLSX/XLS/CSV/TXT/JSON) */}
+      {session?.provider === "supabase" && activePharmacyId && (
+        <InventoryImportModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          pharmacyId={activePharmacyId}
+          pharmacyName={activePharmacy?.name ?? "Pharmacy"}
+          pharmacyType={registeredPharmacyType}
+          onImported={load}
+        />
+      )}
+
+      {/* Bulk CSV Import Modal (Local Demo Mode preserved) */}
       <Modal
-        open={importOpen}
+        open={session?.provider !== "supabase" && importOpen}
         onClose={() => setImportOpen(false)}
         title="Import Medicines from CSV"
         subtitle="Preview, validate columns & duplicates, and confirm before importing. Existing records are never overwritten."
@@ -1490,7 +1989,8 @@ function InventoryContent() {
                 disabled={
                   !importPreview ||
                   importPreview.missingRequiredColumns.length > 0 ||
-                  importPreview.summary.valid === 0
+                  importPreview.summary.valid === 0 ||
+                  csvPublishChoice === null
                 }
                 onClick={handleConfirmImport}
               >
@@ -1602,6 +2102,49 @@ function InventoryContent() {
             importPreview.missingRequiredColumns.length === 0 &&
             !importSummary && (
               <>
+                <fieldset className="space-y-1.5 rounded-xl border border-[#e4ece8] bg-[#f8fbf9] p-3.5">
+                  <legend className="text-xs font-bold text-[#123b33]">
+                    Make imported medicines publicly visible?{" "}
+                    <span className="text-rose-500">*</span>
+                  </legend>
+                  <div className="flex flex-wrap gap-2">
+                    <label
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
+                        csvPublishChoice === "yes"
+                          ? "border-emerald-400 bg-emerald-50 font-semibold text-emerald-900"
+                          : "border-[#dce6e1] bg-white text-slate-700 hover:border-brand-300"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="csv-demo-publish-choice"
+                        value="yes"
+                        checked={csvPublishChoice === "yes"}
+                        onChange={() => setCsvPublishChoice("yes")}
+                        className="accent-brand-600"
+                      />
+                      Yes, publish after import.
+                    </label>
+                    <label
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
+                        csvPublishChoice === "no"
+                          ? "border-amber-400 bg-amber-50 font-semibold text-amber-900"
+                          : "border-[#dce6e1] bg-white text-slate-700 hover:border-brand-300"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="csv-demo-publish-choice"
+                        value="no"
+                        checked={csvPublishChoice === "no"}
+                        onChange={() => setCsvPublishChoice("no")}
+                        className="accent-brand-600"
+                      />
+                      No, save as unpublished.
+                    </label>
+                  </div>
+                </fieldset>
+
                 <div className="flex flex-wrap gap-2">
                   {(
                     [
@@ -1677,6 +2220,17 @@ function InventoryContent() {
             )}
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(bulkPubAction)}
+        onClose={() => setBulkPubAction(null)}
+        onConfirm={() => void handleConfirmBulkPublication()}
+        loading={bulkPublishing}
+        danger={bulkPubAction ? !bulkPubAction.isPublished : false}
+        title={bulkPubAction?.title ?? "Confirm publication change"}
+        confirmLabel={bulkPubAction?.confirmLabel ?? "Confirm"}
+        message={bulkPubAction?.message ?? ""}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

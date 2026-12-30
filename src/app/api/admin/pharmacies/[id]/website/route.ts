@@ -120,15 +120,14 @@ export async function GET(
         .maybeSingle<PharmacySettingsRow>(),
       auth.admin
         .from('stock_publications')
-        .select('status, frequency, last_published_at, next_due_at')
+        .select('is_published, last_published_at, publish_source_note')
         .eq('pharmacy_id', id)
-        .order('created_at', { ascending: false })
+        .order('updated_at', { ascending: false })
         .limit(1)
         .maybeSingle<{
-          status: 'published' | 'draft' | 'overdue' | 'unpublished';
-          frequency: 'weekly' | 'fortnightly' | 'monthly';
+          is_published: boolean;
           last_published_at: string | null;
-          next_due_at: string | null;
+          publish_source_note: string | null;
         }>(),
     ]);
 
@@ -152,10 +151,11 @@ export async function GET(
     settings: mapFullSettings(pharmacy.slug, pharmacy.status, settings ?? null),
     stockPublication: publication
       ? {
-          status: publication.status,
-          frequency: publication.frequency,
+          status: publication.is_published ? 'published' : 'unpublished',
+          frequency: 'weekly',
           lastPublishedAt: publication.last_published_at,
-          nextDueAt: publication.next_due_at,
+          nextDueAt: null,
+          publishSourceNote: publication.publish_source_note,
         }
       : null,
   });
@@ -188,9 +188,13 @@ export async function PATCH(
   }
 
   const section = body.section;
-  if (section !== 'pharmacy_info' && section !== 'stock_display') {
+  if (
+    section !== 'pharmacy_info' &&
+    section !== 'stock_display' &&
+    section !== 'classification'
+  ) {
     return NextResponse.json(
-      { error: 'Specify section as "pharmacy_info" or "stock_display".' },
+      { error: 'Specify section as "pharmacy_info", "stock_display", or "classification".' },
       { status: 400 },
     );
   }
@@ -216,12 +220,106 @@ export async function PATCH(
     return NextResponse.json({ error: 'Pharmacy not found.' }, { status: 404 });
   }
 
+  // Independent Super Admin section: update ONLY `public.pharmacies.pharmacy_type`.
+  if (section === 'classification') {
+    if (auth.profile.role !== 'super_admin') {
+      return NextResponse.json(
+        { error: 'Forbidden: only Super Admin can change pharmacy classification.' },
+        { status: 403 },
+      );
+    }
+
+    const nextType = body.pharmacyType;
+    if (nextType !== 'retail' && nextType !== 'hospital') {
+      return NextResponse.json(
+        { error: 'Pharmacy type must be "retail" or "hospital".' },
+        { status: 400 },
+      );
+    }
+
+    const nowTs = new Date().toISOString();
+    const previousType = pharmacy.pharmacy_type === 'hospital' ? 'hospital' : 'retail';
+
+    const { data: updatedPharmacy, error: typeUpdateErr } = await auth.admin
+      .from('pharmacies')
+      .update({
+        pharmacy_type: nextType,
+        updated_at: nowTs,
+      })
+      .eq('id', id)
+      .select('id, name, slug, pharmacy_type, status')
+      .single<PharmacyMetaRow>();
+
+    if (typeUpdateErr || !updatedPharmacy) {
+      console.error('[website PATCH] classification update failed:', {
+        code: typeUpdateErr?.code,
+        message: typeUpdateErr?.message,
+        pharmacyId: id,
+      });
+      return NextResponse.json(
+        { error: 'Unable to update pharmacy classification right now.' },
+        { status: 500 },
+      );
+    }
+
+    let missingHospitalFieldsCount = 0;
+    let totalMedicines = 0;
+    if (nextType === 'hospital') {
+      const { data: meds } = await auth.admin
+        .from('medicines')
+        .select('id, manufacturer, brand_name, generic_name, ptr, ptc')
+        .eq('pharmacy_id', id);
+      const medRows = (meds ?? []) as Array<{
+        manufacturer: string | null;
+        brand_name: string | null;
+        generic_name: string | null;
+        ptr: number | string | null;
+        ptc: number | string | null;
+      }>;
+      totalMedicines = medRows.length;
+      for (const m of medRows) {
+        const ptrNum = m.ptr !== null && m.ptr !== undefined ? Number(m.ptr) : NaN;
+        const ptcNum = m.ptc !== null && m.ptc !== undefined ? Number(m.ptc) : NaN;
+        const incomplete =
+          !m.manufacturer?.trim() ||
+          !m.brand_name?.trim() ||
+          !m.generic_name?.trim() ||
+          !Number.isFinite(ptrNum) ||
+          ptrNum <= 0 ||
+          !Number.isFinite(ptcNum) ||
+          ptcNum <= 0;
+        if (incomplete) missingHospitalFieldsCount += 1;
+      }
+    }
+
+    await writeServerAuditLog(auth.admin, {
+      pharmacyId: id,
+      actorId: auth.user.id,
+      module: 'website',
+      action: 'pharmacy.classification_updated',
+      entityType: 'pharmacy',
+      entityId: id,
+      summary: `Changed pharmacy classification for "${pharmacy.name}" from ${previousType} to ${nextType}.`,
+      beforeData: { pharmacyType: previousType },
+      afterData: { pharmacyType: nextType },
+    });
+
+    return NextResponse.json({
+      section: 'classification',
+      pharmacyType: updatedPharmacy.pharmacy_type,
+      requiresHospitalPriceDisclosure: updatedPharmacy.pharmacy_type === 'hospital',
+      missingHospitalFieldsCount,
+      totalMedicines,
+    });
+  }
+
   const isHospitalEligible =
     pharmacy.pharmacy_type === 'hospital' ||
     Boolean(existingSettings?.show_hospital_price_disclosure);
 
   const now = new Date().toISOString();
   let nextSlug = pharmacy.slug;
+  let pendingSlugChange = false;
   const patchColumns: Record<string, unknown> = { updated_at: now };
 
   if (section === 'pharmacy_info') {
@@ -237,30 +335,37 @@ export async function PATCH(
       if (slugErr) {
         return NextResponse.json({ error: slugErr }, { status: 400 });
       }
-      const { data: duplicate } = await auth.admin
+      const { data: duplicate, error: dupErr } = await auth.admin
         .from('pharmacies')
         .select('id')
         .eq('slug', candidateSlug)
         .neq('id', id)
         .maybeSingle();
+      if (dupErr) {
+        console.error('[website PATCH] slug uniqueness check failed:', {
+          code: dupErr.code,
+          message: dupErr.message,
+          pharmacyId: id,
+        });
+        return NextResponse.json(
+          { error: 'Unable to validate public URL slug right now.' },
+          { status: 500 },
+        );
+      }
       if (duplicate) {
         return NextResponse.json(
           { error: 'This slug is already in use. Please choose a different slug.' },
           { status: 409 },
         );
       }
+      // Defer updating `pharmacies.slug` until AFTER `pharmacy_settings` succeeds
+      // so a failed settings write can never leave the slug partially changed.
       nextSlug = candidateSlug;
-      const { error: slugUpdateErr } = await auth.admin
-        .from('pharmacies')
-        .update({ slug: nextSlug, updated_at: now })
-        .eq('id', id);
-      if (slugUpdateErr) {
-        console.error('[website] slug update failed:', slugUpdateErr.message);
-        return NextResponse.json({ error: 'Unable to update public URL slug.' }, { status: 400 });
-      }
+      pendingSlugChange = true;
     }
 
-    // Strictly update ONLY pharmacy information columns — never touch stock display columns.
+    // Strictly update ONLY pharmacy information columns — never touch stock display columns
+    // or legacy public-website columns (`show_stock_status`, `show_mrp_disclosure`, etc.).
     if (typeof body.isPublished === 'boolean') patchColumns.is_published = body.isPublished;
     if (
       body.visibility === 'public' ||
@@ -293,7 +398,8 @@ export async function PATCH(
     }
     if (typeof body.showMapLink === 'boolean') patchColumns.show_map_link = body.showMapLink;
   } else {
-    // Strictly update ONLY medicine stock display columns — never touch pharmacy info columns.
+    // Strictly update ONLY medicine stock display columns — never touch pharmacy info columns
+    // or legacy public-website columns (`show_stock_status`, `show_mrp_disclosure`, etc.).
     if (typeof body.showMedicineStock === 'boolean') {
       patchColumns.show_medicine_stock = body.showMedicineStock;
     }
@@ -327,17 +433,23 @@ export async function PATCH(
     }
   }
 
-  // Ensure a row exists without overwriting existing columns from the other section.
-  const { data: existingRow } = await auth.admin
-    .from('pharmacy_settings')
-    .select('pharmacy_id')
-    .eq('pharmacy_id', id)
-    .maybeSingle();
+  // Capture previous values of only the columns we are modifying for safe rollback
+  // if a subsequent `pharmacies.slug` update fails.
+  const hadExistingSettingsRow = Boolean(existingSettings);
+  const previousSnapshot: Record<string, unknown> = {};
+  if (existingSettings) {
+    const existingRecord = existingSettings as unknown as Record<string, unknown>;
+    for (const col of Object.keys(patchColumns)) {
+      if (Object.prototype.hasOwnProperty.call(existingRecord, col)) {
+        previousSnapshot[col] = existingRecord[col];
+      }
+    }
+  }
 
   let saved: PharmacySettingsRow | null = null;
-  let saveErr: { message: string } | null = null;
+  let saveErr: { code?: string; message: string; hint?: string; details?: string } | null = null;
 
-  if (existingRow) {
+  if (hadExistingSettingsRow) {
     const result = await auth.admin
       .from('pharmacy_settings')
       .update(patchColumns)
@@ -357,11 +469,74 @@ export async function PATCH(
   }
 
   if (saveErr || !saved) {
-    if (saveErr) console.error('[website] save failed:', saveErr.message);
+    const isMissingColumn =
+      saveErr?.code === 'PGRST204' ||
+      saveErr?.code === '42703' ||
+      /could not find the .* column|column .* does not exist|schema cache/i.test(
+        saveErr?.message ?? '',
+      );
+
+    console.error('[website PATCH] pharmacy_settings save failed:', {
+      code: saveErr?.code,
+      message: saveErr?.message,
+      hint: saveErr?.hint,
+      details: saveErr?.details,
+      pharmacyId: id,
+      section,
+      attemptedColumns: Object.keys(patchColumns),
+    });
+
+    if (isMissingColumn) {
+      return NextResponse.json(
+        {
+          error:
+            'Website settings database columns are not yet available. Apply supabase/migrations/20261230_complete_pharmacy_settings.sql and reload the schema cache.',
+          code: 'SETTINGS_COLUMNS_MISSING',
+        },
+        { status: 503 },
+      );
+    }
+
     return NextResponse.json(
-      { error: 'Unable to save settings.' },
-      { status: 400 },
+      { error: 'Unable to save settings right now. Please try again.', code: 'SETTINGS_SAVE_FAILED' },
+      { status: 500 },
     );
+  }
+
+  // Now commit the deferred slug update. If it fails, roll back `pharmacy_settings`
+  // so the two tables stay consistent and no partial save is left behind.
+  if (pendingSlugChange) {
+    const { error: slugUpdateErr } = await auth.admin
+      .from('pharmacies')
+      .update({ slug: nextSlug, updated_at: now })
+      .eq('id', id);
+
+    if (slugUpdateErr) {
+      console.error('[website PATCH] slug update failed; rolling back settings:', {
+        code: slugUpdateErr.code,
+        message: slugUpdateErr.message,
+        pharmacyId: id,
+      });
+
+      if (hadExistingSettingsRow && Object.keys(previousSnapshot).length > 0) {
+        await auth.admin
+          .from('pharmacy_settings')
+          .update(previousSnapshot)
+          .eq('pharmacy_id', id);
+      } else if (!hadExistingSettingsRow) {
+        await auth.admin.from('pharmacy_settings').delete().eq('pharmacy_id', id);
+      }
+
+      const isSlugConflict = slugUpdateErr.code === '23505';
+      return NextResponse.json(
+        {
+          error: isSlugConflict
+            ? 'This slug is already in use. Please choose a different slug.'
+            : 'Unable to update public URL slug. No changes were saved.',
+        },
+        { status: isSlugConflict ? 409 : 500 },
+      );
+    }
   }
 
   await writeServerAuditLog(auth.admin, {

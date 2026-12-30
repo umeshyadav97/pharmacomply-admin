@@ -61,28 +61,55 @@ export function mapSettingsRowToWebsite(
   }
 
   const vis = row.visibility;
+  // Read canonical new Website Management columns first. Only fall back to legacy
+  // public-website columns (`show_stock_status`, `show_mrp_disclosure`) when the
+  // corresponding new column is absent (null/undefined) — never overriding an
+  // explicit boolean once the migration is applied.
   return {
     publicUrlSlug: slug,
-    isPublished: Boolean(row.is_published),
+    isPublished: typeof row.is_published === 'boolean' ? row.is_published : false,
     visibility: vis === 'public' || vis === 'unlisted' || vis === 'private' ? vis : 'private',
-    showLicenseInfo: row.show_license_info !== false,
-    showLicenseBadge: Boolean(row.show_license_badge),
-    showLicenseHolder: Boolean(row.show_licence_holder),
-    showLicenseAddress: Boolean(row.show_licence_address),
-    showPharmacistInfo: row.show_pharmacist_info !== false,
-    showMedicineStock: row.show_medicine_stock !== false,
-    showQuantities: Boolean(row.show_quantities),
-    showMedicineBrandName: Boolean(row.show_medicine_brand_name),
-    showMedicineGenericName: Boolean(row.show_medicine_generic_name),
-    showMedicineManufacturer: Boolean(row.show_medicine_manufacturer),
-    showLastStockUpdate: row.show_last_stock_update !== false,
-    showStockPublicationInfo: row.show_stock_publication_info !== false,
-    showPtr: Boolean(row.show_ptr),
-    showPtc: Boolean(row.show_ptc),
-    showMrp: Boolean(row.show_mrp),
-    showPublicContact: row.show_public_contact !== false,
-    showOpeningHours: row.show_opening_hours !== false,
-    showMapLink: Boolean(row.show_map_link),
+    showLicenseInfo: typeof row.show_license_info === 'boolean' ? row.show_license_info : true,
+    showLicenseBadge: typeof row.show_license_badge === 'boolean' ? row.show_license_badge : false,
+    showLicenseHolder: typeof row.show_licence_holder === 'boolean' ? row.show_licence_holder : false,
+    showLicenseAddress:
+      typeof row.show_licence_address === 'boolean' ? row.show_licence_address : false,
+    showPharmacistInfo:
+      typeof row.show_pharmacist_info === 'boolean' ? row.show_pharmacist_info : true,
+    showMedicineStock:
+      typeof row.show_medicine_stock === 'boolean'
+        ? row.show_medicine_stock
+        : typeof row.show_stock_status === 'boolean'
+          ? row.show_stock_status
+          : true,
+    showQuantities: typeof row.show_quantities === 'boolean' ? row.show_quantities : false,
+    showMedicineBrandName:
+      typeof row.show_medicine_brand_name === 'boolean' ? row.show_medicine_brand_name : false,
+    showMedicineGenericName:
+      typeof row.show_medicine_generic_name === 'boolean' ? row.show_medicine_generic_name : false,
+    showMedicineManufacturer:
+      typeof row.show_medicine_manufacturer === 'boolean'
+        ? row.show_medicine_manufacturer
+        : false,
+    showLastStockUpdate:
+      typeof row.show_last_stock_update === 'boolean' ? row.show_last_stock_update : true,
+    showStockPublicationInfo:
+      typeof row.show_stock_publication_info === 'boolean'
+        ? row.show_stock_publication_info
+        : true,
+    showPtr: typeof row.show_ptr === 'boolean' ? row.show_ptr : false,
+    showPtc: typeof row.show_ptc === 'boolean' ? row.show_ptc : false,
+    showMrp:
+      typeof row.show_mrp === 'boolean'
+        ? row.show_mrp
+        : typeof row.show_mrp_disclosure === 'boolean'
+          ? row.show_mrp_disclosure
+          : false,
+    showPublicContact:
+      typeof row.show_public_contact === 'boolean' ? row.show_public_contact : true,
+    showOpeningHours:
+      typeof row.show_opening_hours === 'boolean' ? row.show_opening_hours : true,
+    showMapLink: typeof row.show_map_link === 'boolean' ? row.show_map_link : false,
     qrHeadline: typeof row.qr_headline === 'string' ? row.qr_headline : '',
     updatedAt: typeof row.updated_at === 'string' ? row.updated_at : now,
   };

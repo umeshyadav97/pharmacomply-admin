@@ -99,8 +99,8 @@ export async function GET() {
     auth.admin.from('pharmacy_settings').select('pharmacy_id, is_published, visibility'),
     auth.admin
       .from('stock_publications')
-      .select('pharmacy_id, status, frequency, last_published_at, next_due_at')
-      .order('created_at', { ascending: false }),
+      .select('pharmacy_id, is_published, last_published_at, publish_source_note')
+      .order('updated_at', { ascending: false }),
     auth.admin.from('drug_licences').select('*'),
   ]);
 
@@ -138,21 +138,27 @@ export async function GET() {
 
   const latestPubMap = new Map<
     string,
-    { status: string; frequency: string; lastPublishedAt: string | null; nextDueAt: string | null }
+    {
+      status: 'published' | 'unpublished';
+      frequency: 'weekly';
+      lastPublishedAt: string | null;
+      nextDueAt: string | null;
+      publishSourceNote: string | null;
+    }
   >();
   for (const pub of (publicationsRes.data ?? []) as Array<{
     pharmacy_id: string;
-    status: string;
-    frequency: string;
+    is_published: boolean;
     last_published_at: string | null;
-    next_due_at: string | null;
+    publish_source_note: string | null;
   }>) {
     if (!latestPubMap.has(pub.pharmacy_id)) {
       latestPubMap.set(pub.pharmacy_id, {
-        status: pub.status,
-        frequency: pub.frequency,
+        status: pub.is_published ? 'published' : 'unpublished',
+        frequency: 'weekly',
         lastPublishedAt: pub.last_published_at,
-        nextDueAt: pub.next_due_at,
+        nextDueAt: null,
+        publishSourceNote: pub.publish_source_note,
       });
     }
   }

@@ -281,7 +281,9 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function csvEscape(value: unknown): string {
-  const str = String(value ?? '');
+  const raw = String(value ?? '');
+  // Neutralize spreadsheet formula injection (=, +, -, @, tab, CR) on all CSV exports.
+  const str = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
