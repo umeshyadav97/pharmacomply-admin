@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { Check, Copy, Download, Printer, Settings, ShieldCheck } from 'lucide-react';
+import { Check, Copy, Download, Printer, Settings } from 'lucide-react';
 import { useWorkspace } from '@/components/auth-provider';
 import { PermissionGuard } from '@/components/permission-guard';
 import { QrCodeSvg } from '@/components/qr-code-card';
@@ -103,7 +103,12 @@ function QrCodeContent() {
         {/* Printable Counter Standee Card */}
         <Card className="flex flex-col items-center bg-gradient-to-b from-white to-[#f2f8f5] p-8 text-center">
           <div className="mb-4 inline-flex items-center gap-2 rounded-full bg-brand-600 px-3.5 py-1 text-xs font-bold text-white">
-            <ShieldCheck size={14} /> PharmaComply Pharmacy
+            <img
+              src="/pharmacomply-logo.png"
+              alt=""
+              className="h-4 w-4 rounded-[4px] bg-white/95 object-contain p-[1px]"
+            />{' '}
+            PharmaComply Pharmacy
           </div>
           <h2 className="text-xl font-bold text-[#123b33]">{activePharmacy.name}</h2>
           <p className="mt-1 max-w-xs text-xs text-slate-500">

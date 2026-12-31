@@ -513,6 +513,10 @@ export interface PharmacyProfileInput {
   about: string;
 }
 
+export type WebsiteUrlType = 'path' | 'subdomain';
+
+export const RESERVED_SUBDOMAINS = new Set(['admin', 'www', 'api', 'app']);
+
 export function validatePharmacySlug(slug: string): string | null {
   const value = slug.trim();
   if (!value) return 'Public slug is required.';
@@ -532,6 +536,39 @@ export function validatePharmacySlug(slug: string): string | null {
     return 'Enter a valid slug (e.g. jha-medical or balaji-medical-01).';
   }
   return null;
+}
+
+export function validatePharmacySubdomain(subdomain: string): string | null {
+  const value = subdomain.trim();
+  if (!value) return 'Subdomain is required.';
+  if (/[A-Z]/.test(value)) return 'Subdomain must use lowercase letters only (a-z).';
+  if (/\s/.test(value)) return 'Subdomain cannot contain spaces.';
+  if (/_/.test(value)) return 'Subdomain cannot contain underscores. Use hyphens (-) instead.';
+  if (/[^a-z0-9-]/.test(value)) {
+    return 'Subdomain can only contain lowercase letters (a-z), numbers (0-9), and hyphens (-).';
+  }
+  if (value.startsWith('-') || value.endsWith('-')) {
+    return 'Subdomain cannot start or end with a hyphen.';
+  }
+  if (value.includes('--')) {
+    return 'Subdomain cannot contain consecutive hyphens (--).';
+  }
+  if (!SLUG_RE.test(value)) {
+    return 'Enter a valid subdomain (e.g. snmedical or balaji-01).';
+  }
+  if (RESERVED_SUBDOMAINS.has(value)) {
+    return `"${value}" is a reserved subdomain and cannot be used.`;
+  }
+  return null;
+}
+
+export function validateWebsiteUrlSlug(
+  value: string,
+  urlType: WebsiteUrlType,
+): string | null {
+  return urlType === 'subdomain'
+    ? validatePharmacySubdomain(value)
+    : validatePharmacySlug(value);
 }
 
 export function validatePharmacyProfile(

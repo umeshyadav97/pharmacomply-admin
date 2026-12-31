@@ -11,7 +11,6 @@ import {
   Mail,
   MapPin,
   Phone,
-  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -506,9 +505,11 @@ function ProfileContent() {
                       className="h-16 w-16 rounded-xl border border-[#d5e0db] object-cover"
                     />
                   ) : (
-                    <div className="grid h-16 w-16 place-items-center rounded-xl bg-brand-100 text-brand-700">
-                      <ShieldCheck size={26} />
-                    </div>
+                    <img
+                      src="/pharmacomply-logo.png"
+                      alt="PharmaComply default logo"
+                      className="h-16 w-16 rounded-xl object-contain"
+                    />
                   )}
                   <div>
                     <div className="text-sm font-semibold text-[#123b33]">
@@ -580,9 +581,11 @@ function ProfileContent() {
                       className="h-20 w-20 shrink-0 rounded-2xl border-4 border-white bg-white object-cover shadow-md"
                     />
                   ) : (
-                    <div className="grid h-20 w-20 shrink-0 place-items-center rounded-2xl border-4 border-white bg-brand-600 text-white shadow-md">
-                      <ShieldCheck size={32} />
-                    </div>
+                    <img
+                      src="/pharmacomply-logo.png"
+                      alt="PharmaComply"
+                      className="h-20 w-20 shrink-0 rounded-2xl border-4 border-white bg-white object-contain p-1 shadow-md"
+                    />
                   )}
                   <div className="min-w-0 pb-1">
                     <h3 className="truncate text-xl font-bold leading-tight text-[#123b33]">

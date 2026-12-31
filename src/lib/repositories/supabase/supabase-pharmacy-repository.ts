@@ -9,7 +9,13 @@ import {
 } from '@/lib/repositories/supabase/mappers';
 import { createSupabase } from '@/lib/supabase';
 import { DrugLicense, DrugLicenseRecord, Pharmacy, StockPublicationInfo, WebsiteSettings } from '@/lib/types';
-import { validatePharmacySlug } from '@/lib/validation/schemas';
+import {
+  WebsiteUrlType,
+  validatePharmacySlug,
+  validateWebsiteUrlSlug,
+} from '@/lib/validation/schemas';
+
+const PUBLIC_BASE_URL = 'https://pharmacomply.health';
 
 /**
  * Supabase-backed PharmacyRepository.
@@ -133,8 +139,10 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
     if (context?.actorRoleId && context.actorRoleId !== 'super_admin') {
       throw new Error('Unauthorized: only Super Admin can create pharmacies.');
     }
+    const urlType: WebsiteUrlType =
+      input.websiteUrlType === 'subdomain' ? 'subdomain' : 'path';
     const slug = input.slug.trim().toLowerCase();
-    const slugErr = validatePharmacySlug(slug);
+    const slugErr = validateWebsiteUrlSlug(slug, urlType);
     if (slugErr) throw new Error(slugErr);
 
     if (input.pharmacyType !== 'retail' && input.pharmacyType !== 'hospital') {
@@ -142,14 +150,36 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
     }
 
     const supabase = createSupabase();
-    const { data: existing } = await supabase
+    const { data: existingSlug, error: slugLookupErr } = await supabase
       .from('pharmacies')
       .select('id')
       .eq('slug', slug)
       .maybeSingle();
 
-    if (existing) {
-      throw new Error('This slug is already in use. Please choose a different slug.');
+    if (slugLookupErr) {
+      throw new Error(`Unable to verify slug availability: ${slugLookupErr.message}`);
+    }
+    if (existingSlug) {
+      throw new Error(
+        urlType === 'subdomain'
+          ? 'This subdomain is already in use as an existing pharmacy slug. Please choose a different value.'
+          : 'This slug is already in use. Please choose a different slug.',
+      );
+    }
+
+    if (urlType === 'subdomain') {
+      const { data: existingSubdomain, error: subLookupErr } = await supabase
+        .from('pharmacy_settings')
+        .select('pharmacy_id')
+        .ilike('subdomain', slug)
+        .maybeSingle();
+
+      if (subLookupErr) {
+        throw new Error(`Unable to verify subdomain availability: ${subLookupErr.message}`);
+      }
+      if (existingSubdomain) {
+        throw new Error('This subdomain is already in use. Please choose a different subdomain.');
+      }
     }
 
     const { data, error } = await supabase
@@ -171,9 +201,51 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
       .single<Record<string, unknown>>();
 
     if (error || !data) {
+      if (error?.code === '23505') {
+        throw new Error(
+          urlType === 'subdomain'
+            ? 'This subdomain/slug is already in use. Please choose a different value.'
+            : 'This slug is already in use. Please choose a different slug.',
+        );
+      }
       throw new Error(error?.message || 'Unable to register pharmacy.');
     }
-    return mapPharmacyRow(data);
+
+    const createdId = String(data.id);
+    const settingsPayload = {
+      pharmacy_id: createdId,
+      public_base_url: PUBLIC_BASE_URL,
+      subdomain: urlType === 'subdomain' ? slug : null,
+      custom_domain: null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data: savedSettings, error: settingsError } = await supabase
+      .from('pharmacy_settings')
+      .upsert(settingsPayload, { onConflict: 'pharmacy_id' })
+      .select('*')
+      .single<Record<string, unknown>>();
+
+    if (settingsError || !savedSettings) {
+      // Best-effort rollback so registration never leaves an unconfigured pharmacy silently.
+      const { error: rollbackErr } = await supabase
+        .from('pharmacies')
+        .delete()
+        .eq('id', createdId);
+      if (settingsError?.code === '23505') {
+        throw new Error('This subdomain is already in use. Please choose a different subdomain.');
+      }
+      if (settingsError?.code === '42501') {
+        throw new Error(
+          'Permission denied while saving pharmacy URL settings. Check RLS policies on public.pharmacy_settings.',
+        );
+      }
+      throw new Error(
+        `Pharmacy URL configuration could not be saved: ${settingsError?.message || 'unknown error'}.${rollbackErr ? ' Note: automatic pharmacy rollback also failed; review pharmacies list.' : ' Registration was rolled back.'}`,
+      );
+    }
+
+    return mapPharmacyRow(data, { settingsRow: savedSettings });
   }
 
   async updateProfile(

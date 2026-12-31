@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Edit3,
   ExternalLink,
+  Globe,
   Package,
   Plus,
   Search,
@@ -31,11 +32,26 @@ import {
 import { repositories } from '@/lib/repositories';
 import { Pharmacy, PharmacyType, UserAccount } from '@/lib/types';
 import { formatDate, getLicenseStatus, sanitizeSlugTyping, slugify } from '@/lib/utils';
-import { validatePharmacyProfile, validatePharmacySlug } from '@/lib/validation/schemas';
+import {
+  WebsiteUrlType,
+  validatePharmacyProfile,
+  validateWebsiteUrlSlug,
+} from '@/lib/validation/schemas';
+
+const PUBLIC_SITE_DOMAIN = 'pharmacomply.health';
+
+function buildPublicUrlPreview(urlType: WebsiteUrlType, slug: string): string {
+  const clean = slug.trim().toLowerCase();
+  if (urlType === 'subdomain') {
+    return `https://${clean || 'snmedical'}.${PUBLIC_SITE_DOMAIN}`;
+  }
+  return `https://${PUBLIC_SITE_DOMAIN}/${clean || 'sn-medical-store'}`;
+}
 
 interface PharmacyFormState {
   name: string;
   slug: string;
+  websiteUrlType: WebsiteUrlType;
   pharmacyType: '' | PharmacyType;
   address: string;
   city: string;
@@ -49,6 +65,7 @@ interface PharmacyFormState {
 const emptyForm: PharmacyFormState = {
   name: '',
   slug: '',
+  websiteUrlType: 'path',
   pharmacyType: '',
   address: '',
   city: '',
@@ -123,6 +140,12 @@ function PharmaciesContent() {
   }, [pharmacies, owners, search, statusFilter]);
 
   const normalizedFormSlug = form.slug.trim().replace(/-+$/, '').toLowerCase();
+  const activeUrlType: WebsiteUrlType = editing ? 'path' : form.websiteUrlType;
+  const publicUrlPreview = useMemo(
+    () => buildPublicUrlPreview(activeUrlType, normalizedFormSlug),
+    [activeUrlType, normalizedFormSlug],
+  );
+
   const isSlugTaken = useMemo(() => {
     if (!normalizedFormSlug) return false;
     return pharmacies.some(
@@ -133,12 +156,18 @@ function PharmaciesContent() {
   const liveSlugError = useMemo(() => {
     if (errors.slug) return errors.slug;
     if (!form.slug) return undefined;
+    const formatError = validateWebsiteUrlSlug(
+      form.slug.replace(/-+$/, ''),
+      activeUrlType,
+    );
+    if (formatError) return formatError;
     if (isSlugTaken) {
-      return 'This slug is already in use. Please choose a different slug.';
+      return activeUrlType === 'subdomain'
+        ? 'This subdomain matches an existing pharmacy slug. Please choose a different value.'
+        : 'This slug is already in use. Please choose a different slug.';
     }
-    const formatError = validatePharmacySlug(form.slug.replace(/-+$/, ''));
-    return formatError ?? undefined;
-  }, [errors.slug, form.slug, isSlugTaken]);
+    return undefined;
+  }, [errors.slug, form.slug, isSlugTaken, activeUrlType]);
 
   const openCreate = () => {
     setEditing(null);
@@ -153,6 +182,7 @@ function PharmaciesContent() {
     setForm({
       name: pharmacy.name,
       slug: pharmacy.slug,
+      websiteUrlType: 'path',
       pharmacyType: pharmacy.pharmacyType === 'hospital' ? 'hospital' : 'retail',
       address: pharmacy.address,
       city: pharmacy.city,
@@ -174,17 +204,26 @@ function PharmaciesContent() {
     const parsed = validatePharmacyProfile(candidate);
     const nextErrors: Record<string, string> = parsed.success ? {} : { ...parsed.errors };
 
+    const urlSlugError = validateWebsiteUrlSlug(cleanedSlug, activeUrlType);
+    if (urlSlugError) {
+      nextErrors.slug = urlSlugError;
+    }
+
     if (form.pharmacyType !== 'retail' && form.pharmacyType !== 'hospital') {
       nextErrors.pharmacyType = 'Select a pharmacy type (Retail Pharmacy or Hospital Pharmacy).';
     }
 
     if (
       cleanedSlug &&
+      !nextErrors.slug &&
       pharmacies.some(
         (p) => p.id !== editing?.id && p.slug.toLowerCase() === cleanedSlug.toLowerCase(),
       )
     ) {
-      nextErrors.slug = 'This slug is already in use. Please choose a different slug.';
+      nextErrors.slug =
+        activeUrlType === 'subdomain'
+          ? 'This subdomain matches an existing pharmacy slug. Please choose a different value.'
+          : 'This slug is already in use. Please choose a different slug.';
     }
 
     if (
@@ -200,6 +239,13 @@ function PharmaciesContent() {
     }
 
     const selectedPharmacyType: PharmacyType = form.pharmacyType;
+    const registrationPayload = {
+      ...parsed.data,
+      pharmacyType: selectedPharmacyType,
+      websiteUrlType: activeUrlType,
+      slug: cleanedSlug,
+      publicUrlPreview: buildPublicUrlPreview(activeUrlType, cleanedSlug),
+    };
 
     setErrors({});
     setSaving(true);
@@ -221,7 +267,19 @@ function PharmaciesContent() {
         toast.success('Pharmacy updated', `${updated.name} saved.`);
       } else {
         const created = await repositories.pharmacies.create(
-          { ...parsed.data, pharmacyType: selectedPharmacyType },
+          {
+            name: registrationPayload.name,
+            slug: registrationPayload.slug,
+            websiteUrlType: registrationPayload.websiteUrlType,
+            pharmacyType: registrationPayload.pharmacyType,
+            address: registrationPayload.address,
+            city: registrationPayload.city,
+            state: registrationPayload.state,
+            phone: registrationPayload.phone,
+            email: registrationPayload.email,
+            openingHours: registrationPayload.openingHours,
+            about: registrationPayload.about,
+          },
           { actorRoleId: 'super_admin' },
         );
         await logAction({
@@ -236,6 +294,8 @@ function PharmaciesContent() {
             name: created.name,
             slug: created.slug,
             pharmacyType: selectedPharmacyType,
+            websiteUrlType: registrationPayload.websiteUrlType,
+            publicUrlPreview: registrationPayload.publicUrlPreview,
           },
         });
         toast.success(
@@ -247,7 +307,10 @@ function PharmaciesContent() {
       await refreshWorkspace();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to save pharmacy.';
-      if (message.toLowerCase().includes('slug')) {
+      if (
+        message.toLowerCase().includes('slug') ||
+        message.toLowerCase().includes('subdomain')
+      ) {
         setErrors((prev) => ({ ...prev, slug: message }));
       }
       toast.error('Save failed', message);
@@ -488,7 +551,11 @@ function PharmaciesContent() {
             <Btn secondary onClick={() => setModalOpen(false)}>
               Cancel
             </Btn>
-            <Btn loading={saving} disabled={isSlugTaken} onClick={handleSave}>
+            <Btn
+              loading={saving}
+              disabled={isSlugTaken || Boolean(liveSlugError)}
+              onClick={handleSave}
+            >
               <CheckCircle2 size={15} />
               {editing ? 'Save changes' : 'Register pharmacy'}
             </Btn>
@@ -519,9 +586,9 @@ function PharmaciesContent() {
             />
           </Field>
           <Field
-            label="Unique public slug"
+            label={activeUrlType === 'subdomain' ? 'Unique subdomain' : 'Unique public slug'}
             error={liveSlugError}
-            hint={`Public URL: ${baseUrl}/${normalizedFormSlug || 'slug'}`}
+            hint={editing ? `Public URL: ${publicUrlPreview}` : undefined}
             required
           >
             <Input
@@ -539,12 +606,61 @@ function PharmaciesContent() {
                   setForm((f) => ({ ...f, slug: trimmed }));
                 }
               }}
-              placeholder="jha-medical"
+              placeholder={activeUrlType === 'subdomain' ? 'snmedical' : 'sn-medical-store'}
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
             />
           </Field>
+          {!editing && (
+            <fieldset className="space-y-2 sm:col-span-2">
+              <legend className="flex items-center gap-1.5 text-xs font-semibold text-[#184339]">
+                <Globe size={13} className="text-brand-600" />
+                Website URL type <span className="text-rose-500">*</span>
+              </legend>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {(
+                  [
+                    { value: 'path' as WebsiteUrlType, title: 'Path-based URL' },
+                    { value: 'subdomain' as WebsiteUrlType, title: 'Subdomain-based URL' },
+                  ]
+                ).map((option) => {
+                  const selected = form.websiteUrlType === option.value;
+                  return (
+                    <label
+                      key={option.value}
+                      className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-2.5 transition ${
+                        selected
+                          ? 'border-brand-500 bg-brand-50/70 ring-1 ring-brand-500/20'
+                          : 'border-[#dce6e1] bg-white hover:border-brand-300'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="website-url-type"
+                        value={option.value}
+                        checked={selected}
+                        onChange={() => {
+                          setForm((f) => ({ ...f, websiteUrlType: option.value }));
+                          if (errors.slug) {
+                            setErrors((prev) => ({ ...prev, slug: '' }));
+                          }
+                        }}
+                        className="accent-brand-600"
+                      />
+                      <span className="text-xs font-bold text-[#123b33]">{option.title}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#e4ece8] bg-[#f8fbf9] px-3 py-2 text-[11px] text-slate-600">
+                <span className="font-semibold text-[#123b33]">Live URL preview:</span>
+                <span className="break-all font-mono font-semibold text-brand-700">
+                  {publicUrlPreview}
+                </span>
+              </div>
+            </fieldset>
+          )}
           <Field
             label="Pharmacy Type"
             error={errors.pharmacyType}

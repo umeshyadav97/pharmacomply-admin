@@ -18,7 +18,6 @@ import {
   PanelLeftOpen,
   RotateCcw,
   Settings,
-  ShieldCheck,
   Store,
   Users,
   X,
@@ -231,9 +230,11 @@ export function Shell({ children }: { children: React.ReactNode }) {
           onClick={() => setMobileOpen(false)}
           className="flex min-w-0 items-center gap-3"
         >
-          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-600 text-white shadow-sm">
-            <ShieldCheck size={20} />
-          </div>
+          <img
+            src="/pharmacomply-logo.png"
+            alt="PharmaComply"
+            className="h-10 w-10 shrink-0 object-contain"
+          />
           {(!sidebarCollapsed || isMobile) && (
             <div className="min-w-0">
               <div className="truncate text-base font-bold tracking-tight text-[#123b33]">

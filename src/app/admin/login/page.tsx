@@ -11,7 +11,6 @@ import {
   Globe,
   Lock,
   PackageCheck,
-  ShieldCheck,
 } from 'lucide-react';
 import { useWorkspace } from '@/components/auth-provider';
 import { useToast } from '@/components/toast-provider';
@@ -111,9 +110,11 @@ export default function LoginPage() {
 
         {/* Top Brand Mark */}
         <div className="relative z-10 flex items-center gap-3">
-          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-500 text-white shadow-sm ring-1 ring-white/15">
-            <ShieldCheck size={20} />
-          </div>
+          <img
+            src="/pharmacomply-logo.png"
+            alt="PharmaComply"
+            className="h-10 w-10 shrink-0 object-contain drop-shadow-sm"
+          />
           <div>
             <span className="block text-lg font-bold leading-tight tracking-tight text-white">
               PharmaComply
@@ -170,9 +171,11 @@ export default function LoginPage() {
         <div className="w-full max-w-[420px]">
           {/* Compact mobile brand header */}
           <div className="mb-8 flex items-center justify-center gap-2.5 md:hidden">
-            <div className="grid h-9 w-9 place-items-center rounded-xl bg-brand-600 text-white shadow-sm">
-              <ShieldCheck size={19} />
-            </div>
+            <img
+              src="/pharmacomply-logo.png"
+              alt="PharmaComply"
+              className="h-9 w-9 shrink-0 object-contain"
+            />
             <div className="text-left">
               <span className="block text-base font-bold leading-tight tracking-tight text-[#123b33]">
                 PharmaComply
@@ -185,8 +188,12 @@ export default function LoginPage() {
 
           <div className="rounded-2xl border border-[#e2ebe7] bg-white p-7 shadow-[0_12px_36px_rgba(18,59,51,0.06)] sm:p-9">
             <div className="mb-6">
-              <div className="mb-4 hidden h-10 w-10 place-items-center rounded-xl bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-100 md:grid">
-                <ShieldCheck size={20} />
+              <div className="mb-4 hidden h-10 w-10 md:block">
+                <img
+                  src="/pharmacomply-logo.png"
+                  alt="PharmaComply"
+                  className="h-10 w-10 object-contain"
+                />
               </div>
               <h2 className="text-2xl font-semibold tracking-tight text-[#123b33]">
                 Welcome back
