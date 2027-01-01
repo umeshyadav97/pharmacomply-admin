@@ -1,8 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Edit3,
   ExternalLink,
@@ -11,6 +12,7 @@ import {
   Plus,
   Search,
   Store,
+  Trash2,
 } from 'lucide-react';
 import { useWorkspace } from '@/components/auth-provider';
 import { PermissionGuard } from '@/components/permission-guard';
@@ -103,6 +105,10 @@ function PharmaciesContent() {
   const [saving, setSaving] = useState(false);
   const [statusTarget, setStatusTarget] = useState<Pharmacy | null>(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<Pharmacy | null>(null);
+  const [deleteConfirmName, setDeleteConfirmName] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const deleteInFlightRef = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -375,6 +381,97 @@ function PharmaciesContent() {
     }
   };
 
+  const openDeleteModal = (pharmacy: Pharmacy) => {
+    if (deleteInFlightRef.current) return;
+    setDeleteTarget(pharmacy);
+    setDeleteConfirmName('');
+  };
+
+  const closeDeleteModal = () => {
+    if (deleting || deleteInFlightRef.current) return;
+    setDeleteTarget(null);
+    setDeleteConfirmName('');
+  };
+
+  const deleteNameMatches =
+    Boolean(deleteTarget) && deleteConfirmName.trim() === deleteTarget?.name;
+
+  const confirmDeletePharmacy = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!deleteTarget || !deleteNameMatches || deleteInFlightRef.current || deleting) {
+      return;
+    }
+
+    if (session?.provider !== 'supabase') {
+      toast.error(
+        'Unavailable in demo mode',
+        'Permanent tenant deletion uses the Supabase server RPC and is disabled in Local Demo Mode.',
+      );
+      return;
+    }
+
+    const target = deleteTarget;
+    deleteInFlightRef.current = true;
+    setDeleting(true);
+    try {
+      const response = await fetch(
+        `/api/admin/pharmacies/${encodeURIComponent(target.id)}`,
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirmName: deleteConfirmName.trim() }),
+        },
+      );
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        failedOwnerAuthDeletions?: Array<{ ownerId: string; error: string }>;
+        storageCleanup?: {
+          failedJobs?: number;
+          removedObjects?: number;
+          failedObjects?: number;
+        };
+      };
+
+      if (!response.ok) {
+        throw new Error(payload.error || 'Unable to delete pharmacy.');
+      }
+
+      setDeleteTarget(null);
+      setDeleteConfirmName('');
+      await Promise.all([refreshWorkspace(), load()]);
+
+      const failedAuthCount = payload.failedOwnerAuthDeletions?.length ?? 0;
+      const failedStorageJobs = payload.storageCleanup?.failedJobs ?? 0;
+      if (failedAuthCount > 0 || failedStorageJobs > 0) {
+        toast.warning(
+          'Pharmacy deleted with pending cleanup',
+          `${target.name} was removed from the database, but ${
+            failedStorageJobs > 0
+              ? `${failedStorageJobs} Storage cleanup job(s) stayed queued for retry`
+              : ''
+          }${failedStorageJobs > 0 && failedAuthCount > 0 ? ' and ' : ''}${
+            failedAuthCount > 0
+              ? `${failedAuthCount} owner auth account(s) could not be removed`
+              : ''
+          }.`,
+        );
+      } else {
+        toast.success(
+          'Pharmacy permanently deleted',
+          `${target.name} and all associated records were removed. Historical audit logs were preserved.`,
+        );
+      }
+    } catch (err) {
+      toast.error(
+        'Delete failed',
+        err instanceof Error ? err.message : 'Unable to delete pharmacy.',
+      );
+    } finally {
+      deleteInFlightRef.current = false;
+      setDeleting(false);
+    }
+  };
+
   if (loading) return <LoadingState label="Loading pharmacies..." />;
 
   return (
@@ -526,6 +623,16 @@ function PharmaciesContent() {
                           <Btn size="sm" variant="ghost" onClick={() => setStatusTarget(p)}>
                             {p.isActive ? 'Deactivate' : 'Reactivate'}
                           </Btn>
+                          <button
+                            type="button"
+                            aria-label={`Delete ${p.name}`}
+                            title={`Delete ${p.name}`}
+                            onClick={() => openDeleteModal(p)}
+                            disabled={deleting}
+                            className="rounded-lg p-2 text-rose-500 transition hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Trash2 size={15} />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -748,6 +855,76 @@ function PharmaciesContent() {
             : `Reactivate "${statusTarget?.name ?? ''}"? Its public page and assigned owner dashboard access will be restored.`
         }
       />
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={closeDeleteModal}
+        title="Permanently delete pharmacy"
+        subtitle="This action cannot be undone. Only proceed if you want to remove this entire tenant."
+        maxWidth="max-w-lg"
+        footer={
+          <>
+            <Btn secondary disabled={deleting} onClick={closeDeleteModal}>
+              Cancel
+            </Btn>
+            <Btn
+              variant="danger"
+              loading={deleting}
+              disabled={!deleteNameMatches || deleting}
+              onClick={() => void confirmDeletePharmacy()}
+            >
+              <Trash2 size={15} />
+              Delete permanently
+            </Btn>
+          </>
+        }
+      >
+        {deleteTarget && (
+          <form onSubmit={confirmDeletePharmacy} className="space-y-4">
+            <div className="flex gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
+              <AlertTriangle size={18} className="mt-0.5 shrink-0 text-rose-600" />
+              <div className="space-y-1">
+                <p className="font-semibold text-rose-900">
+                  Permanent deletion warning for &ldquo;{deleteTarget.name}&rdquo;
+                </p>
+                <p>
+                  This permanently deletes the pharmacy, its URL mapping, website settings,
+                  medicines, drug licences, pharmacists, stock history, notifications,
+                  exclusive owner account, and stored images/documents. Historical platform
+                  audit records will be preserved.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#e4ece8] bg-[#f8fbf9] px-3.5 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">Pharmacy name</span>
+                <b className="text-[#123b33]">{deleteTarget.name}</b>
+              </div>
+              <div className="mt-1.5 flex items-center justify-between gap-2">
+                <span className="text-slate-500">Pharmacy UUID</span>
+                <span className="font-mono text-[11px] text-slate-600">{deleteTarget.id}</span>
+              </div>
+            </div>
+
+            <Field
+              label={`Type "${deleteTarget.name}" to confirm`}
+              required
+              hint="Confirmation is enabled only when the exact pharmacy name matches."
+            >
+              <Input
+                value={deleteConfirmName}
+                onChange={(e) => setDeleteConfirmName(e.target.value)}
+                placeholder={deleteTarget.name}
+                disabled={deleting}
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </Field>
+          </form>
+        )}
+      </Modal>
     </>
   );
 }
