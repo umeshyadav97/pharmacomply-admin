@@ -14,6 +14,8 @@ import {
 } from '@/lib/repositories/interfaces/pharmacist-repository';
 import { RoleRepository, UpdateRoleInput } from '@/lib/repositories/interfaces/role-repository';
 import { SettingsRepository } from '@/lib/repositories/interfaces/settings-repository';
+import { PRODUCTION_PUBLIC_WEBSITE_URL } from '@/lib/config/platform';
+import { getPharmacyImagePublicUrl } from '@/lib/supabase/storage';
 import { createSupabase } from '@/lib/supabase';
 import {
   AccountPreferences,
@@ -74,6 +76,14 @@ export class SupabasePharmacistRepository implements PharmacistRepository {
       typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate)
         ? rawDate.slice(0, 10)
         : '';
+    const photoPath =
+      typeof row.photo_path === 'string' && row.photo_path.trim()
+        ? row.photo_path.trim()
+        : null;
+    const certificatePath =
+      typeof row.certificate_path === 'string' && row.certificate_path.trim()
+        ? row.certificate_path.trim()
+        : null;
     return {
       id: String(row.id),
       pharmacyId: String(row.pharmacy_id),
@@ -85,6 +95,9 @@ export class SupabasePharmacistRepository implements PharmacistRepository {
       registrationValidUntil: validUntil,
       isPrimary: Boolean(row.is_primary),
       status: 'active',
+      photoPath,
+      photoUrl: getPharmacyImagePublicUrl(photoPath),
+      certificatePath,
       photo: null,
       document: null,
       createdAt: typeof row.created_at === 'string' ? row.created_at : now,
@@ -132,6 +145,7 @@ export class SupabasePharmacistRepository implements PharmacistRepository {
         email: input.email,
         registrationValidUntil: input.registrationValidUntil,
         isPrimary: Boolean(input.isPrimary),
+        ...(input.photoPath !== undefined ? { photoPath: input.photoPath } : {}),
       }),
     });
     const body = (await res.json().catch(() => ({}))) as {
@@ -164,6 +178,8 @@ export class SupabasePharmacistRepository implements PharmacistRepository {
           ? { registrationValidUntil: patch.registrationValidUntil }
           : {}),
         ...(patch.isPrimary !== undefined ? { isPrimary: patch.isPrimary } : {}),
+        ...(patch.photoPath !== undefined ? { photoPath: patch.photoPath } : {}),
+        ...(patch.certificatePath !== undefined ? { certificatePath: patch.certificatePath } : {}),
       }),
     });
     const body = (await res.json().catch(() => ({}))) as {
@@ -281,8 +297,7 @@ export class SupabaseAuditRepository implements AuditRepository {
   }
 }
 
-const DEFAULT_PUBLIC_BASE_URL =
-  process.env.NEXT_PUBLIC_PUBLIC_SITE_URL?.trim() || 'https://pharmacomply.example/p';
+const DEFAULT_PUBLIC_BASE_URL = PRODUCTION_PUBLIC_WEBSITE_URL;
 
 export class SupabaseSettingsRepository implements SettingsRepository {
   private defaultPharmacyPrefs(pharmacyId: string): PharmacyPreferences {
@@ -321,17 +336,72 @@ export class SupabaseSettingsRepository implements SettingsRepository {
   }
 
   async getPharmacyPreferences(pharmacyId: string): Promise<PharmacyPreferences> {
-    return this.defaultPharmacyPrefs(pharmacyId);
+    const defaults = this.defaultPharmacyPrefs(pharmacyId);
+    const res = await fetch(
+      `/api/admin/pharmacies/${encodeURIComponent(pharmacyId)}/preferences`,
+      { cache: 'no-store' },
+    );
+    if (!res.ok) {
+      return defaults;
+    }
+    const body = (await res.json().catch(() => ({}))) as {
+      publicContactPhoneVisible?: boolean;
+      publicContactEmailVisible?: boolean;
+      updatedAt?: string;
+    };
+    return {
+      ...defaults,
+      publicContactPhoneVisible:
+        typeof body.publicContactPhoneVisible === 'boolean'
+          ? body.publicContactPhoneVisible
+          : true,
+      publicContactEmailVisible:
+        typeof body.publicContactEmailVisible === 'boolean'
+          ? body.publicContactEmailVisible
+          : true,
+      updatedAt: body.updatedAt ?? defaults.updatedAt,
+    };
   }
 
   async updatePharmacyPreferences(
     pharmacyId: string,
     patch: Partial<Omit<PharmacyPreferences, 'pharmacyId' | 'updatedAt'>>,
   ): Promise<PharmacyPreferences> {
+    const defaults = this.defaultPharmacyPrefs(pharmacyId);
+    const res = await fetch(
+      `/api/admin/pharmacies/${encodeURIComponent(pharmacyId)}/preferences`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          publicContactPhoneVisible:
+            patch.publicContactPhoneVisible ?? defaults.publicContactPhoneVisible,
+          publicContactEmailVisible:
+            patch.publicContactEmailVisible ?? defaults.publicContactEmailVisible,
+        }),
+      },
+    );
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      publicContactPhoneVisible?: boolean;
+      publicContactEmailVisible?: boolean;
+      updatedAt?: string;
+    };
+    if (!res.ok) {
+      throw new Error(body.error || 'Unable to save pharmacy preferences.');
+    }
     return {
-      ...this.defaultPharmacyPrefs(pharmacyId),
+      ...defaults,
       ...patch,
-      updatedAt: new Date().toISOString(),
+      publicContactPhoneVisible:
+        typeof body.publicContactPhoneVisible === 'boolean'
+          ? body.publicContactPhoneVisible
+          : (patch.publicContactPhoneVisible ?? true),
+      publicContactEmailVisible:
+        typeof body.publicContactEmailVisible === 'boolean'
+          ? body.publicContactEmailVisible
+          : (patch.publicContactEmailVisible ?? true),
+      updatedAt: body.updatedAt ?? new Date().toISOString(),
     };
   }
 

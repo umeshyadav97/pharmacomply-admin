@@ -8,6 +8,7 @@ export interface CreateDrugLicenseInput {
   issueDate: string;
   expiryDate: string;
   licensedPremises?: string;
+  documentPath?: string | null;
   document?: DocumentAttachment | null;
   notes?: string;
 }

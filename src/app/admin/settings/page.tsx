@@ -9,6 +9,8 @@ import {
   Database,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   FileCheck2,
   Globe,
   History,
@@ -25,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '@/components/auth-provider';
 import { PermissionGuard } from '@/components/permission-guard';
+import { PharmacyImagesCard } from '@/components/pharmacy-images-card';
 import { QrCodeSvg } from '@/components/qr-code-card';
 import { useToast } from '@/components/toast-provider';
 import {
@@ -41,6 +44,8 @@ import {
 } from '@/components/ui';
 import { authProvider } from '@/lib/auth/local-auth-provider';
 import { buildQrSvg } from '@/lib/qr';
+import { PLATFORM_URLS } from '@/lib/config/platform';
+import { DEFAULT_PUBLIC_SITE_ORIGIN, getPharmacyPublicUrl } from '@/lib/public-url';
 import { repositories } from '@/lib/repositories';
 import {
   AccountPreferences,
@@ -52,7 +57,6 @@ import { computeProfileCompleteness, formatDate, getLicenseStatus } from '@/lib/
 import { validatePasswordChange } from '@/lib/validation/schemas';
 
 const IS_DEVELOPMENT = process.env.NODE_ENV === 'development';
-const ENV_PUBLIC_BASE_URL = process.env.NEXT_PUBLIC_PUBLIC_SITE_URL || '';
 
 function getLicenseBadge(lic: DrugLicenseRecord): {
   label: string;
@@ -72,6 +76,8 @@ function SettingsContent() {
     user,
     activePharmacy,
     activePharmacyId,
+    can,
+    effectiveRole,
     isRealSuperAdmin,
     logAction,
     resetAllDemoData,
@@ -84,9 +90,7 @@ function SettingsContent() {
   const [accountPrefs, setAccountPrefs] = useState<AccountPreferences | null>(null);
   const [licenses, setLicenses] = useState<DrugLicenseRecord[]>([]);
   const [pharmacists, setPharmacists] = useState<Pharmacist[]>([]);
-  const [siteBaseUrl, setSiteBaseUrl] = useState(
-    ENV_PUBLIC_BASE_URL || 'https://pharmacomply.example/p',
-  );
+  const [brokenPhPhotoIds, setBrokenPhPhotoIds] = useState<Record<string, boolean>>({});
   const [savingPharmacy, setSavingPharmacy] = useState(false);
   const [savingAccount, setSavingAccount] = useState(false);
   const [togglingWebsite, setTogglingWebsite] = useState(false);
@@ -97,6 +101,9 @@ function SettingsContent() {
     newPassword: '',
     confirmPassword: '',
   });
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [pwErrors, setPwErrors] = useState<Record<string, string>>({});
   const [savingPw, setSavingPw] = useState(false);
 
@@ -109,14 +116,11 @@ function SettingsContent() {
       if (!user) return;
       setLoading(true);
       try {
-        const [pPrefs, aPrefs, baseUrl, licList, phmList] = await Promise.all([
+        const [pPrefs, aPrefs, licList, phmList] = await Promise.all([
           activePharmacyId
             ? repositories.settings.getPharmacyPreferences(activePharmacyId)
             : Promise.resolve(null),
           repositories.settings.getAccountPreferences(user.id),
-          ENV_PUBLIC_BASE_URL
-            ? Promise.resolve(ENV_PUBLIC_BASE_URL)
-            : repositories.settings.getDefaultSiteBaseUrl(),
           activePharmacyId
             ? repositories.licenses.listByPharmacy(activePharmacyId)
             : Promise.resolve([]),
@@ -127,7 +131,6 @@ function SettingsContent() {
         if (!active) return;
         setPharmacyPrefs(pPrefs);
         setAccountPrefs(aPrefs);
-        setSiteBaseUrl(baseUrl);
         setLicenses(licList);
         setPharmacists(phmList);
       } finally {
@@ -242,22 +245,30 @@ function SettingsContent() {
     if (!activePharmacyId || !pharmacyPrefs) return;
     setSavingPharmacy(true);
     try {
-      await repositories.settings.updatePharmacyPreferences(activePharmacyId, {
+      const saved = await repositories.settings.updatePharmacyPreferences(activePharmacyId, {
         timezone: pharmacyPrefs.timezone,
         defaultUnit: pharmacyPrefs.defaultUnit,
         lowStockThreshold: Math.max(0, Number(pharmacyPrefs.lowStockThreshold) || 0),
         publicContactPhoneVisible: pharmacyPrefs.publicContactPhoneVisible,
         publicContactEmailVisible: pharmacyPrefs.publicContactEmailVisible,
       });
-      await logAction({
-        pharmacyId: activePharmacyId,
-        action: 'settings.updated',
-        module: 'settings',
-        entityType: 'settings',
-        entityId: activePharmacyId,
-        summary: `Updated inventory & contact preferences for ${activePharmacy?.name ?? activePharmacyId}.`,
-      });
+      setPharmacyPrefs(saved);
+      if (session?.provider !== 'supabase') {
+        await logAction({
+          pharmacyId: activePharmacyId,
+          action: 'settings.updated',
+          module: 'settings',
+          entityType: 'settings',
+          entityId: activePharmacyId,
+          summary: `Updated inventory & contact preferences for ${activePharmacy?.name ?? activePharmacyId}.`,
+        });
+      }
       toast.success('Preferences saved', 'Pharmacy preferences updated.');
+    } catch (err) {
+      toast.error(
+        'Save failed',
+        err instanceof Error ? err.message : 'Unable to save pharmacy preferences.',
+      );
     } finally {
       setSavingPharmacy(false);
     }
@@ -304,7 +315,10 @@ function SettingsContent() {
           return;
         }
         setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-        toast.success('Password updated', 'Your Supabase Auth password has been changed.');
+        toast.success('Password updated', 'Your password has been updated.');
+      setShowCurrentPw(false);
+      setShowNewPw(false);
+      setShowConfirmPw(false);
         return;
       }
 
@@ -328,7 +342,7 @@ function SettingsContent() {
       setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
       toast.success(
         'Password updated',
-        'Updated in local workspace mode. Connect Supabase Auth for production accounts.',
+        'Password updated.',
       );
     } finally {
       setSavingPw(false);
@@ -356,8 +370,8 @@ function SettingsContent() {
   ).length;
   const docsUploadedCount = licenses.filter((l) => Boolean(l.document)).length;
   const publicUrl = activePharmacy
-    ? `${siteBaseUrl.replace(/\/+$/, '')}/${activePharmacy.slug}`
-    : siteBaseUrl;
+    ? getPharmacyPublicUrl(activePharmacy)
+    : DEFAULT_PUBLIC_SITE_ORIGIN;
 
   const showDevTools =
     IS_DEVELOPMENT && isRealSuperAdmin && session?.provider !== 'supabase';
@@ -379,11 +393,11 @@ function SettingsContent() {
               <div>
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-2.5">
-                    {activePharmacy.profileImage ? (
+                    {activePharmacy.logoUrl || activePharmacy.profileImage?.dataUrl ? (
                       <img
-                        src={activePharmacy.profileImage.dataUrl}
+                        src={activePharmacy.logoUrl ?? activePharmacy.profileImage?.dataUrl}
                         alt={activePharmacy.name}
-                        className="h-10 w-10 rounded-xl border border-[#dce6e1] object-cover"
+                        className="h-10 w-10 rounded-xl border border-[#dce6e1] bg-white object-cover"
                       />
                     ) : (
                       <span className="grid h-10 w-10 place-items-center rounded-xl bg-brand-50 text-brand-700">
@@ -428,7 +442,9 @@ function SettingsContent() {
                   <div>
                     <dt className="text-slate-400">Logo status</dt>
                     <dd className="font-medium text-[#123b33]">
-                      {activePharmacy.profileImage ? 'Uploaded' : 'Not uploaded'}
+                      {activePharmacy.logoUrl || activePharmacy.profileImage
+                        ? 'Uploaded'
+                        : 'Not uploaded'}
                     </dd>
                   </div>
                   <div>
@@ -554,28 +570,51 @@ function SettingsContent() {
                     </p>
                   ) : (
                     <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
-                      {pharmacists.map((ph) => (
-                        <div
-                          key={ph.id}
-                          className="rounded-lg border border-[#e5eeea] bg-white p-2.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-semibold text-[#123b33]">{ph.fullName}</span>
-                            <div className="flex flex-wrap gap-1">
-                              {ph.isPrimary && <Badge tone="teal">Primary</Badge>}
-                              <Badge tone={ph.status === 'active' ? 'green' : 'slate'}>
-                                {ph.status === 'active' ? 'Public / Active' : 'Inactive'}
-                              </Badge>
+                      {pharmacists.map((ph) => {
+                        const phPhotoSrc = !brokenPhPhotoIds[ph.id]
+                          ? ph.photoUrl || ph.photo?.dataUrl || null
+                          : null;
+                        return (
+                          <div
+                            key={ph.id}
+                            className="flex items-center gap-3 rounded-lg border border-[#e5eeea] bg-white p-2.5"
+                          >
+                            {phPhotoSrc ? (
+                              <img
+                                src={phPhotoSrc}
+                                alt={ph.fullName}
+                                onError={() =>
+                                  setBrokenPhPhotoIds((prev) => ({ ...prev, [ph.id]: true }))
+                                }
+                                className="h-10 w-10 shrink-0 rounded-lg border border-[#d5e0db] bg-white object-cover"
+                              />
+                            ) : (
+                              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-brand-50 text-brand-700">
+                                <UserRound size={17} />
+                              </span>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="truncate font-semibold text-[#123b33]">
+                                  {ph.fullName}
+                                </span>
+                                <div className="flex flex-wrap gap-1">
+                                  {ph.isPrimary && <Badge tone="teal">Primary</Badge>}
+                                  <Badge tone={ph.status === 'active' ? 'green' : 'slate'}>
+                                    {ph.status === 'active' ? 'Public / Active' : 'Inactive'}
+                                  </Badge>
+                                </div>
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                <span className="truncate">
+                                  Reg: {ph.registrationNumber} · {ph.qualification}
+                                </span>
+                                <span>{phPhotoSrc ? 'Photo uploaded' : 'No photo'}</span>
+                              </div>
                             </div>
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                            <span>
-                              Reg: {ph.registrationNumber} · {ph.qualification}
-                            </span>
-                            <span>{ph.photo ? 'Photo uploaded' : 'No photo'}</span>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -661,6 +700,27 @@ function SettingsContent() {
               </div>
             </Card>
           </div>
+        )}
+
+        {/* Dedicated Images Section (Pharmacy Logo & Store Photograph only) */}
+        {activePharmacy && (
+          <PharmacyImagesCard
+            pharmacy={activePharmacy}
+            isSupabaseProvider={session?.provider === 'supabase'}
+            canUpdate={can('profile.update')}
+            isSuperAdmin={isRealSuperAdmin}
+            onUpdated={refreshWorkspace}
+            onAudit={async (summary, entityId) => {
+              await logAction({
+                pharmacyId: activePharmacy.id,
+                action: 'profile.updated',
+                module: 'profile',
+                entityType: 'pharmacy',
+                entityId,
+                summary,
+              });
+            }}
+          />
         )}
 
         {/* 5. Inventory & Contact Preferences (pharmacy-scoped only) */}
@@ -803,19 +863,26 @@ function SettingsContent() {
             </Link>
           </div>
 
-          <p className="mb-5 rounded-xl border border-[#e4ece8] bg-[#f8fbf9] px-4 py-3 text-xs leading-5 text-slate-600">
-            Every pharmacy owner uses an individual Supabase Auth account. Do not share passwords.
-            Passwords are never stored in application tables or browser storage.
-          </p>
-
           <form onSubmit={handleChangePassword} className="grid gap-4 md:grid-cols-3">
             <Field label="Current password" error={pwErrors.currentPassword} required>
-              <Input
-                type="password"
-                autoComplete="current-password"
-                value={pwForm.currentPassword}
-                onChange={(e) => setPwForm((f) => ({ ...f, currentPassword: e.target.value }))}
-              />
+              <div className="relative">
+                <Input
+                  type={showCurrentPw ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  className="pr-10"
+                  value={pwForm.currentPassword}
+                  onChange={(e) => setPwForm((f) => ({ ...f, currentPassword: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  aria-label={showCurrentPw ? 'Hide current password' : 'Show current password'}
+                  aria-pressed={showCurrentPw}
+                  onClick={() => setShowCurrentPw((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-[#123b33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                >
+                  {showCurrentPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
             </Field>
             <Field
               label="New password"
@@ -823,20 +890,46 @@ function SettingsContent() {
               hint="Minimum 8 characters"
               required
             >
-              <Input
-                type="password"
-                autoComplete="new-password"
-                value={pwForm.newPassword}
-                onChange={(e) => setPwForm((f) => ({ ...f, newPassword: e.target.value }))}
-              />
+              <div className="relative">
+                <Input
+                  type={showNewPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  className="pr-10"
+                  value={pwForm.newPassword}
+                  onChange={(e) => setPwForm((f) => ({ ...f, newPassword: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  aria-label={showNewPw ? 'Hide new password' : 'Show new password'}
+                  aria-pressed={showNewPw}
+                  onClick={() => setShowNewPw((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-[#123b33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                >
+                  {showNewPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
             </Field>
             <Field label="Confirm new password" error={pwErrors.confirmPassword} required>
-              <Input
-                type="password"
-                autoComplete="new-password"
-                value={pwForm.confirmPassword}
-                onChange={(e) => setPwForm((f) => ({ ...f, confirmPassword: e.target.value }))}
-              />
+              <div className="relative">
+                <Input
+                  type={showConfirmPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  className="pr-10"
+                  value={pwForm.confirmPassword}
+                  onChange={(e) => setPwForm((f) => ({ ...f, confirmPassword: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  aria-label={
+                    showConfirmPw ? 'Hide confirm new password' : 'Show confirm new password'
+                  }
+                  aria-pressed={showConfirmPw}
+                  onClick={() => setShowConfirmPw((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-[#123b33] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                >
+                  {showConfirmPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
             </Field>
             <div className="flex justify-end md:col-span-3">
               <Btn type="submit" loading={savingPw}>
@@ -865,30 +958,39 @@ function SettingsContent() {
           </form>
         </Card>
 
-        {/* PLATFORM-LEVEL SETTINGS (Super Admin only, cleanly separated from pharmacy settings) */}
-        {isRealSuperAdmin && (
+        {/* PLATFORM-LEVEL SETTINGS (Super Admin only, never exposed to pharmacy owners) */}
+        {isRealSuperAdmin && effectiveRole?.id === 'super_admin' && (
           <Card>
             <div className="mb-4 flex items-center gap-2">
               <ShieldCheck size={18} className="text-brand-600" />
               <h2 className="font-bold text-[#123b33]">Platform configuration (Super Admin)</h2>
             </div>
-            <dl className="grid gap-3 rounded-xl bg-[#f7faf8] p-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
+            <dl className="grid gap-4 rounded-xl bg-[#f7faf8] p-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
               <div>
-                <dt className="text-slate-400">Public site base URL</dt>
-                <dd className="mt-0.5 truncate font-mono font-semibold text-[#123b33]">
-                  {siteBaseUrl}
+                <dt className="text-slate-400">Public Website URL</dt>
+                <dd className="mt-0.5 break-all font-mono font-semibold text-[#123b33]">
+                  {PLATFORM_URLS.publicWebsiteUrl}
                 </dd>
                 <p className="mt-0.5 text-[11px] text-slate-400">
-                  Managed via server configuration (not editable per pharmacy).
+                  Customer-facing website base domain (read-only).
+                </p>
+              </div>
+              <div>
+                <dt className="text-slate-400">Admin Portal URL</dt>
+                <dd className="mt-0.5 break-all font-mono font-semibold text-[#123b33]">
+                  {PLATFORM_URLS.adminPortalUrl}
+                </dd>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Admin workspace base domain (read-only).
                 </p>
               </div>
               <div>
                 <dt className="text-slate-400">Authentication model</dt>
                 <dd className="mt-0.5 font-semibold text-[#123b33]">
-                  Individual Supabase Auth accounts
+                  Role-based user accounts
                 </dd>
                 <p className="mt-0.5 text-[11px] text-slate-400">
-                  Enforced via tenant-scoped PostgreSQL RLS policies.
+                  Access is restricted to each owner&apos;s assigned pharmacy.
                 </p>
               </div>
               <div>

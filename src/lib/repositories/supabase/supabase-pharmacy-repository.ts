@@ -271,6 +271,10 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
     if (patch.email !== undefined) updates.email = patch.email.trim();
     if (patch.openingHours !== undefined) updates.opening_hours = patch.openingHours.trim();
     if (patch.about !== undefined) updates.description = patch.about.trim() || null;
+    if (patch.logoPath !== undefined) updates.logo_path = patch.logoPath?.trim() || null;
+    if (patch.storePhotoPath !== undefined) {
+      updates.store_photo_path = patch.storePhotoPath?.trim() || null;
+    }
     if (patch.latitude !== undefined) {
       const latTrim = patch.latitude.trim();
       const latNum = latTrim ? Number(latTrim) : NaN;
@@ -303,6 +307,11 @@ export class SupabasePharmacyRepository implements PharmacyRepository {
       .single<Record<string, unknown>>();
 
     if (error || !data) {
+      if (error?.code === '42703' || error?.code === 'PGRST204') {
+        throw new Error(
+          'Column pharmacies.store_photo_path is missing. Run migration 20261231_add_store_photo_path.sql in Supabase SQL Editor first.',
+        );
+      }
       throw new Error(error?.message || 'Unable to update pharmacy profile.');
     }
     return mapPharmacyRow(data);

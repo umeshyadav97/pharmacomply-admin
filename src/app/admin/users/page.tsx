@@ -324,7 +324,7 @@ function PharmacyOwnersContent() {
         });
         toast.success(
           'Pharmacy owner created',
-          'Password saved securely as a salted PBKDF2 hash.',
+          'Password saved.',
         );
       }
       setModalOpen(false);
@@ -355,7 +355,7 @@ function PharmacyOwnersContent() {
       if (!response.ok) {
         toast.error(
           'Password reset unavailable',
-          payload.error || 'Unable to trigger Supabase Auth password reset.',
+          payload.error || 'Unable to send password reset email.',
         );
         return;
       }
@@ -860,7 +860,7 @@ function PharmacyOwnersContent() {
       <Modal
         open={Boolean(resetTarget)}
         onClose={() => setResetTarget(null)}
-        title="Reset password via Supabase Auth"
+        title="Reset password"
         subtitle={
           resetTarget
             ? `Send a secure password reset link to ${resetTarget.fullName}.`
@@ -884,8 +884,7 @@ function PharmacyOwnersContent() {
             <div className="mt-0.5 text-xs text-slate-500">{resetTarget?.email}</div>
           </div>
           <p className="leading-6">
-            This triggers a secure Supabase Auth password reset email so the owner can choose a new
-            password directly. Existing passwords are never viewed, stored, or retrieved here.
+            Send a password reset link so the owner can choose a new password directly.
           </p>
         </form>
       </Modal>
@@ -899,7 +898,7 @@ function PharmacyOwnersContent() {
           setDeleteConfirmed(false);
         }}
         title="Delete owner account"
-        subtitle="Permanent action — executes server-side via the Supabase Admin API."
+        subtitle="Permanent action — removes this owner account."
         maxWidth="max-w-md"
         footer={
           <>
@@ -929,8 +928,8 @@ function PharmacyOwnersContent() {
           return (
             <div className="space-y-4 text-sm text-slate-600">
               <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 text-xs leading-5 text-rose-800">
-                Permanently deletes this owner&apos;s Supabase Auth account and profile. An audit
-                record will be retained.
+                Permanently deletes this owner&apos;s account and profile. An audit record will be
+                retained.
               </div>
               <div className="space-y-2 rounded-xl border border-[#e4ece8] bg-[#f8fbf9] p-3.5">
                 <div>

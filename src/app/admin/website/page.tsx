@@ -30,6 +30,7 @@ import {
   Switch,
   Title,
 } from '@/components/ui';
+import { getPharmacyPublicUrl } from '@/lib/public-url';
 import { repositories } from '@/lib/repositories';
 import {
   Pharmacist,
@@ -366,7 +367,10 @@ function WebsiteSettingsContent() {
     return <LoadingState label="Loading website settings..." />;
   }
 
-  const publicUrl = `${baseUrl}/${normalizedSlug || activePharmacy.slug}`;
+  const publicUrl = getPharmacyPublicUrl(
+    activePharmacy,
+    normalizedSlug || activePharmacy.slug,
+  );
   const verification = getVerificationDisplay(activePharmacy.license.verifiedStatus);
   const pubBadge = getPublicationBadge(stockPublication.status);
   const nextDueDate = calculateNextDueDate(stockPublication);

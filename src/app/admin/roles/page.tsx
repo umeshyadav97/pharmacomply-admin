@@ -1,6 +1,6 @@
 'use client';
 
-import { Lock, Shield, Users } from 'lucide-react';
+import { Lock, Shield } from 'lucide-react';
 import { useWorkspace } from '@/components/auth-provider';
 import { PermissionGuard } from '@/components/permission-guard';
 import { Badge, Card, Title } from '@/components/ui';
@@ -51,16 +51,6 @@ function RolesOverviewContent() {
           </Card>
         ))}
       </div>
-
-      <Card className="mt-6 flex items-start gap-3 bg-[#f7faf8]">
-        <Users size={18} className="mt-0.5 shrink-0 text-brand-600" />
-        <div className="text-xs leading-5 text-slate-600">
-          <strong className="text-[#123b33]">Shared owner credentials note:</strong> A pharmacy
-          owner may voluntarily share their login credentials with trusted shop staff. Anyone
-          signing in with that owner account receives the same access and activity log attribution.
-          Separate accounts can be introduced later if individual accountability becomes necessary.
-        </div>
-      </Card>
     </>
   );
 }

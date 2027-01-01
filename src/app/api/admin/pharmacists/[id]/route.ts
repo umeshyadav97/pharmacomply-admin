@@ -1,16 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { enforceSameOrigin } from '@/lib/security';
 import { createSupabaseAdmin, isSupabaseAdminConfigured } from '@/lib/supabase/admin';
+import { isValidPharmacistCertificatePath } from '@/lib/supabase/documents';
+import { getPharmacyImagePublicUrl } from '@/lib/supabase/storage';
 import { requirePharmacyAccess, writeServerAuditLog } from '@/lib/supabase/server';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^[+\d\s()-]{7,20}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PHARMACIST_PHOTO_FILE_RE = /^[a-zA-Z0-9._-]+$/;
+
+function isValidPharmacistPhotoPath(path: string, pharmacyId: string): boolean {
+  const prefix = `${pharmacyId}/pharmacists/`;
+  if (!path.startsWith(prefix)) return false;
+  const filename = path.slice(prefix.length);
+  return Boolean(filename) && !filename.includes('/') && !filename.includes('..') && PHARMACIST_PHOTO_FILE_RE.test(filename);
+}
 
 function mapRow(row: Record<string, unknown>) {
   const rawDate = row.registration_valid_until;
   const validUntil =
     typeof rawDate === 'string' ? rawDate.slice(0, 10) : '';
+  const photoPath =
+    typeof row.photo_path === 'string' && row.photo_path.trim()
+      ? row.photo_path.trim()
+      : null;
   return {
     id: String(row.id),
     pharmacyId: String(row.pharmacy_id),
@@ -24,7 +38,12 @@ function mapRow(row: Record<string, unknown>) {
     status: 'active' as const,
     photo: null,
     document: null,
-    photoPath: typeof row.photo_path === 'string' ? row.photo_path : null,
+    photoPath,
+    photoUrl: getPharmacyImagePublicUrl(photoPath),
+    certificatePath:
+      typeof row.certificate_path === 'string' && row.certificate_path.trim()
+        ? row.certificate_path.trim()
+        : null,
     createdAt: String(row.created_at ?? new Date().toISOString()),
     updatedAt: String(row.updated_at ?? new Date().toISOString()),
   };
@@ -82,6 +101,8 @@ export async function PATCH(
     email?: string;
     registrationValidUntil?: string;
     isPrimary?: boolean;
+    photoPath?: string | null;
+    certificatePath?: string | null;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -139,6 +160,43 @@ export async function PATCH(
     if (trimmed) contactUpdates.registration_valid_until = trimmed;
   }
 
+  if (body.photoPath !== undefined) {
+    if (body.photoPath === null || (typeof body.photoPath === 'string' && !body.photoPath.trim())) {
+      baseUpdates.photo_path = null;
+    } else if (typeof body.photoPath === 'string') {
+      const candidate = body.photoPath.trim();
+      if (!isValidPharmacistPhotoPath(candidate, existingPharmacyId)) {
+        return NextResponse.json(
+          { error: 'Invalid pharmacist photo path for this pharmacy.' },
+          { status: 400 },
+        );
+      }
+      baseUpdates.photo_path = candidate;
+    } else {
+      return NextResponse.json({ error: 'Invalid photoPath value.' }, { status: 400 });
+    }
+  }
+
+  if (body.certificatePath !== undefined) {
+    if (
+      body.certificatePath === null ||
+      (typeof body.certificatePath === 'string' && !body.certificatePath.trim())
+    ) {
+      contactUpdates.certificate_path = null;
+    } else if (typeof body.certificatePath === 'string') {
+      const candidate = body.certificatePath.trim();
+      if (!isValidPharmacistCertificatePath(candidate, existingPharmacyId, id)) {
+        return NextResponse.json(
+          { error: 'Invalid registration certificate path for this pharmacist.' },
+          { status: 400 },
+        );
+      }
+      contactUpdates.certificate_path = candidate;
+    } else {
+      return NextResponse.json({ error: 'Invalid certificatePath value.' }, { status: 400 });
+    }
+  }
+
   if (typeof body.isPrimary === 'boolean') {
     baseUpdates.is_primary = body.isPrimary;
     if (body.isPrimary) {
@@ -160,6 +218,15 @@ export async function PATCH(
     .single<Record<string, unknown>>();
 
   if (updateError || !updated) {
+    if (updateError?.code === '42703' || updateError?.code === 'PGRST204') {
+      return NextResponse.json(
+        {
+          error:
+            'Database column pharmacists.certificate_path is missing. Run migration 20261231_private_pharmacy_documents.sql first.',
+        },
+        { status: 503 },
+      );
+    }
     console.error('[pharmacists PATCH] update failed:', updateError?.code, updateError?.message);
     return NextResponse.json(
       { error: 'Unable to update pharmacist record right now.' },

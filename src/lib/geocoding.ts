@@ -9,6 +9,8 @@
  * moving to a dedicated/self-hosted geocoder in production.
  */
 
+import { PLATFORM_URLS } from '@/lib/config/platform';
+
 export interface GeocodingSearchResult {
   id: string;
   displayName: string;
@@ -85,7 +87,7 @@ interface NominatimRawItem {
 function getNominatimUserAgent(): string {
   const configured = process.env.GEOCODER_USER_AGENT?.trim();
   if (configured) return configured;
-  return 'PharmaComplyAdmin/1.0 (https://pharmacomply-admin.kapico.workers.dev)';
+  return `PharmaComplyAdmin/1.0 (${PLATFORM_URLS.adminPortalUrl})`;
 }
 
 class NominatimGeocodingProvider implements GeocodingProvider {

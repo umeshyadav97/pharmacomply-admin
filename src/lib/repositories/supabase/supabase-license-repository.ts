@@ -46,6 +46,7 @@ export class SupabaseDrugLicenseRepository implements DrugLicenseRepository {
         valid_from: input.issueDate || null,
         valid_until: input.expiryDate || null,
         premises_address: input.licensedPremises?.trim() || null,
+        document_path: input.documentPath?.trim() || null,
       })
       .select('*')
       .single<Record<string, unknown>>();
@@ -71,6 +72,9 @@ export class SupabaseDrugLicenseRepository implements DrugLicenseRepository {
     if (patch.expiryDate !== undefined) updates.valid_until = patch.expiryDate || null;
     if (patch.licensedPremises !== undefined) {
       updates.premises_address = patch.licensedPremises?.trim() || null;
+    }
+    if (patch.documentPath !== undefined) {
+      updates.document_path = patch.documentPath?.trim() || null;
     }
 
     const supabase = createSupabase();

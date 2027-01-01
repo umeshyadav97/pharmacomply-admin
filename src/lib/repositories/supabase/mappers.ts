@@ -8,6 +8,7 @@ import {
   UserAccount,
   WebsiteSettings,
 } from '@/lib/types';
+import { getPharmacyImagePublicUrl } from '@/lib/supabase/storage';
 import { computeAvailability, getLicenseStatus } from '@/lib/utils';
 
 export function mapMedicineStatus(
@@ -35,6 +36,9 @@ export function mapSettingsRowToWebsite(
   if (!row) {
     return {
       publicUrlSlug: slug,
+      publicBaseUrl: null,
+      subdomain: null,
+      customDomain: null,
       isPublished: false,
       visibility: 'private',
       showLicenseInfo: true,
@@ -67,6 +71,18 @@ export function mapSettingsRowToWebsite(
   // explicit boolean once the migration is applied.
   return {
     publicUrlSlug: slug,
+    publicBaseUrl:
+      typeof row.public_base_url === 'string' && row.public_base_url.trim()
+        ? row.public_base_url.trim()
+        : null,
+    subdomain:
+      typeof row.subdomain === 'string' && row.subdomain.trim()
+        ? row.subdomain.trim()
+        : null,
+    customDomain:
+      typeof row.custom_domain === 'string' && row.custom_domain.trim()
+        ? row.custom_domain.trim()
+        : null,
     isPublished: typeof row.is_published === 'boolean' ? row.is_published : false,
     visibility: vis === 'public' || vis === 'unlisted' || vis === 'private' ? vis : 'private',
     showLicenseInfo: typeof row.show_license_info === 'boolean' ? row.show_license_info : true,
@@ -140,6 +156,10 @@ export function mapLicenseRow(row: Record<string, unknown>): DrugLicenseRecord {
         : typeof row.licensed_premises === 'string'
           ? row.licensed_premises
           : undefined,
+    documentPath:
+      typeof row.document_path === 'string' && row.document_path.trim()
+        ? row.document_path.trim()
+        : null,
     document: null,
     verifiedStatus,
     notes: typeof row.notes === 'string' ? row.notes : '',
@@ -204,6 +224,14 @@ export function mapPharmacyRow(
 
   const pharmacyType =
     row.pharmacy_type === 'hospital' ? 'hospital' : 'retail';
+  const logoPath =
+    typeof row.logo_path === 'string' && row.logo_path.trim()
+      ? row.logo_path.trim()
+      : null;
+  const storePhotoPath =
+    typeof row.store_photo_path === 'string' && row.store_photo_path.trim()
+      ? row.store_photo_path.trim()
+      : null;
 
   return {
     id: String(row.id),
@@ -237,6 +265,10 @@ export function mapPharmacyRow(
     email: String(row.email ?? ''),
     openingHours: String(row.opening_hours ?? ''),
     about: String(row.about ?? row.description ?? ''),
+    logoPath,
+    logoUrl: getPharmacyImagePublicUrl(logoPath),
+    storePhotoPath,
+    storePhotoUrl: getPharmacyImagePublicUrl(storePhotoPath),
     profileImage: null,
     isActive,
     onboardingStatus: isActive ? 'active' : 'suspended',

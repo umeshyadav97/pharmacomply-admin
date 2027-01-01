@@ -1,0 +1,6 @@
+-- SUPERSEDED / NOTE:
+-- On the live database (`vscdztowwhcohaievjhm.supabase.co`), `show_public_phone` and
+-- `show_public_email` were added directly to `public.pharmacies` (NOT `public.pharmacy_settings`).
+-- The Admin Portal API (`/api/admin/pharmacies/[id]/preferences`) now reads and updates
+-- `public.pharmacies.show_public_phone` and `public.pharmacies.show_public_email` directly.
+-- Do NOT re-run this file on `public.pharmacy_settings`.

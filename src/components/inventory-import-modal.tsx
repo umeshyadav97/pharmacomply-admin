@@ -303,7 +303,7 @@ export function InventoryImportModal({
       if (!res.ok) {
         throw new Error(body.error || 'Import commit failed.');
       }
-      setSummary({
+      const nextSummary: CommitSummary = {
         createdCount: body.createdCount ?? 0,
         updatedCount: body.updatedCount ?? 0,
         skippedCount: body.skippedCount ?? 0,
@@ -311,12 +311,23 @@ export function InventoryImportModal({
         unpublishedCount: body.unpublishedCount ?? 0,
         totalImported: body.totalImported ?? (body.createdCount ?? 0) + (body.updatedCount ?? 0),
         failed: body.failed ?? [],
-      });
-      setStep('done');
+      };
       await onImported();
-      toast.success(
-        'Import completed',
-        `${body.publishedCount} published · ${body.unpublishedCount} unpublished · ${body.updatedCount} updated · ${body.failed.length} failed`,
+
+      if (nextSummary.failed.length === 0) {
+        toast.success(
+          'Import completed',
+          `${nextSummary.publishedCount} published · ${nextSummary.unpublishedCount} unpublished · ${nextSummary.updatedCount} updated`,
+        );
+        onClose();
+        return;
+      }
+
+      setSummary(nextSummary);
+      setStep('done');
+      toast.warning(
+        'Import completed with errors',
+        `${nextSummary.totalImported} imported · ${nextSummary.failed.length} failed`,
       );
     } catch (err) {
       toast.error('Import failed', err instanceof Error ? err.message : 'Unable to save imported rows.');

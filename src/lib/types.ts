@@ -73,6 +73,7 @@ export interface DrugLicense {
   expiryDate: string;
   issuingAuthority: string;
   licensedPremises?: string;
+  documentPath?: string | null; // Private Supabase Storage path (`pharmacy-documents/{pharmacy_uuid}/license/...`)
   document?: DocumentAttachment | null;
   verifiedStatus: 'verified' | 'pending' | 'expired' | 'expiring_soon';
   notes?: string;
@@ -99,6 +100,9 @@ export interface StockPublicationInfo {
 
 export interface WebsiteSettings {
   publicUrlSlug: string;
+  publicBaseUrl?: string | null;
+  subdomain?: string | null;
+  customDomain?: string | null;
   isPublished: boolean;
   visibility: 'public' | 'unlisted' | 'private';
   // Pharmacy Information Display
@@ -147,7 +151,11 @@ export interface Pharmacy {
   email: string;
   openingHours: string;
   about: string;
-  profileImage?: DocumentAttachment | null;
+  logoPath?: string | null; // Supabase Storage object path inside `pharmacy-images` bucket
+  logoUrl?: string | null; // Resolved public URL for `logoPath`
+  storePhotoPath?: string | null; // Supabase Storage path (`{pharmacy_uuid}/store/store-photo.webp`)
+  storePhotoUrl?: string | null; // Resolved public URL for `storePhotoPath`
+  profileImage?: DocumentAttachment | null; // Local demo mode attachment fallback
   isActive: boolean;
   onboardingStatus: 'active' | 'pending_review' | 'draft' | 'suspended';
   license: DrugLicense;
@@ -290,7 +298,10 @@ export interface Pharmacist {
   registrationValidUntil: string;
   isPrimary: boolean;
   status: PharmacistStatus;
-  photo?: DocumentAttachment | null;
+  photoPath?: string | null; // Supabase Storage path inside `pharmacy-images` ({pharmacy_uuid}/pharmacists/...)
+  photoUrl?: string | null; // Resolved public URL for `photoPath`
+  certificatePath?: string | null; // Private Supabase Storage path (`pharmacy-documents/{pharmacy_uuid}/pharmacists/{pharmacist_id}/...`)
+  photo?: DocumentAttachment | null; // Local demo mode attachment fallback
   document?: DocumentAttachment | null;
   createdAt: string;
   updatedAt: string;

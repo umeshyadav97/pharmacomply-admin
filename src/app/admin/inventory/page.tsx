@@ -669,7 +669,6 @@ function InventoryContent() {
         })),
         actionContext,
       );
-      setImportSummary(result);
       await logAction({
         pharmacyId: activePharmacyId,
         action: "inventory.bulk_imported",
@@ -679,10 +678,19 @@ function InventoryContent() {
         summary: `CSV import (${importFileName}): ${result.imported.length} imported (${shouldPublish ? "published" : "unpublished"}), ${result.skippedDuplicates.length + importPreview.summary.duplicate} duplicates skipped.`,
       });
       await load();
-      toast.success(
-        "CSV import complete",
-        `Imported ${result.imported.length} medicines (${shouldPublish ? "published" : "unpublished"}).`,
-      );
+      if (result.failed.length === 0) {
+        toast.success(
+          "CSV import complete",
+          `Imported ${result.imported.length} medicines (${shouldPublish ? "published" : "unpublished"}).`,
+        );
+        setImportOpen(false);
+      } else {
+        setImportSummary(result);
+        toast.warning(
+          "CSV import completed with errors",
+          `${result.imported.length} imported · ${result.failed.length} failed.`,
+        );
+      }
     } catch (err) {
       toast.error(
         "Import failed",

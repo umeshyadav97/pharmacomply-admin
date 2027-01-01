@@ -8,22 +8,21 @@ import { PermissionGuard } from '@/components/permission-guard';
 import { QrCodeSvg } from '@/components/qr-code-card';
 import { useToast } from '@/components/toast-provider';
 import { Badge, Btn, Card, LoadingState, Title } from '@/components/ui';
+import { getPharmacyPublicUrl } from '@/lib/public-url';
 import { buildQrSvg } from '@/lib/qr';
-import { repositories } from '@/lib/repositories';
 
 function QrCodeContent() {
   const toast = useToast();
   const { activePharmacy } = useWorkspace();
-  const [baseUrl, setBaseUrl] = useState('https://pharmacomply.example/p');
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    repositories.settings.getDefaultSiteBaseUrl().then(setBaseUrl);
-  }, []);
+    setCopied(false);
+  }, [activePharmacy?.id]);
 
   if (!activePharmacy) return <LoadingState label="Generating QR code..." />;
 
-  const publicUrl = `${baseUrl}/${activePharmacy.website.publicUrlSlug || activePharmacy.slug}`;
+  const publicUrl = getPharmacyPublicUrl(activePharmacy);
 
   const handleCopy = async () => {
     try {

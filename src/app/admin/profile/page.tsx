@@ -11,6 +11,7 @@ import {
   Mail,
   MapPin,
   Phone,
+  Store,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -30,6 +31,12 @@ import {
   Title,
 } from '@/components/ui';
 import { repositories } from '@/lib/repositories';
+import {
+  deletePharmacyImage,
+  uploadCanonicalPharmacyImage,
+  uploadPharmacyImage,
+  validatePharmacyImageFile,
+} from '@/lib/supabase/storage';
 import { DocumentAttachment } from '@/lib/types';
 import {
   computeProfileCompleteness,
@@ -77,8 +84,39 @@ function ProfileContent() {
   const [mapPickerOpen, setMapPickerOpen] = useState(false);
 
   const [profileImage, setProfileImage] = useState<DocumentAttachment | null>(null);
+  const [pendingLogoFile, setPendingLogoFile] = useState<File | null>(null);
+  const [pendingLogoPreviewUrl, setPendingLogoPreviewUrl] = useState<string | null>(null);
+  const [removeLogoPending, setRemoveLogoPending] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [logoBroken, setLogoBroken] = useState(false);
+  const [storePhotoFile, setStorePhotoFile] = useState<File | null>(null);
+  const [storePhotoPreviewUrl, setStorePhotoPreviewUrl] = useState<string | null>(null);
+  const [storePhotoDemoDataUrl, setStorePhotoDemoDataUrl] = useState<string | null>(null);
+  const [removeStorePhotoPending, setRemoveStorePhotoPending] = useState(false);
+  const [storePhotoError, setStorePhotoError] = useState<string | null>(null);
+  const [storePhotoBroken, setStorePhotoBroken] = useState(false);
+  const [storePhotoCacheV, setStorePhotoCacheV] = useState(0);
+  const [uploadStage, setUploadStage] = useState<'idle' | 'uploading' | 'saving'>('idle');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+
+  const isSupabaseProvider = session?.provider === 'supabase';
+
+  useEffect(() => {
+    return () => {
+      if (pendingLogoPreviewUrl) {
+        URL.revokeObjectURL(pendingLogoPreviewUrl);
+      }
+    };
+  }, [pendingLogoPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (storePhotoPreviewUrl) {
+        URL.revokeObjectURL(storePhotoPreviewUrl);
+      }
+    };
+  }, [storePhotoPreviewUrl]);
 
   useEffect(() => {
     if (!activePharmacy) return;
@@ -99,10 +137,29 @@ function ProfileContent() {
       about: activePharmacy.about,
     });
     setProfileImage(activePharmacy.profileImage ?? null);
+    setPendingLogoFile(null);
+    setPendingLogoPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setRemoveLogoPending(false);
+    setLogoError(null);
+    setLogoBroken(false);
+    setStorePhotoFile(null);
+    setStorePhotoPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setStorePhotoDemoDataUrl(
+      session?.provider === 'supabase' ? null : (activePharmacy.storePhotoUrl ?? null),
+    );
+    setRemoveStorePhotoPending(false);
+    setStorePhotoError(null);
+    setStorePhotoBroken(false);
     setSelectedMapAddress(null);
     setMapLinkNotice(null);
     setErrors({});
-  }, [activePharmacy]);
+  }, [activePharmacy, session?.provider]);
 
   if (!activePharmacy || !activePharmacyId) {
     return <LoadingState label="Loading pharmacy profile..." />;
@@ -173,9 +230,35 @@ function ProfileContent() {
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     if (!canUpdate) return;
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    setLogoError(null);
+
+    if (isSupabaseProvider) {
+      const validationError = validatePharmacyImageFile(file);
+      if (validationError) {
+        setLogoError(validationError);
+        toast.error('Invalid image', validationError);
+        return;
+      }
+      const previewUrl = URL.createObjectURL(file);
+      setPendingLogoPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return previewUrl;
+      });
+      setPendingLogoFile(file);
+      setRemoveLogoPending(false);
+      setLogoBroken(false);
+      toast.info('Logo preview ready', 'Click "Save changes" to upload and save this logo.');
+      return;
+    }
+
+    // Local Demo Mode fallback
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      toast.error('Invalid file type', 'Please select a PNG, JPG, or WebP logo/image.');
+      const msg = 'Please select a PNG, JPG, or WebP logo/image.';
+      setLogoError(msg);
+      toast.error('Invalid file type', msg);
       return;
     }
     try {
@@ -187,10 +270,102 @@ function ProfileContent() {
         dataUrl,
         uploadedAt: new Date().toISOString(),
       });
+      setLogoBroken(false);
       toast.info('Logo staged', 'Click "Save changes" to persist this image.');
     } catch (err) {
-      toast.error('Upload failed', err instanceof Error ? err.message : 'Unable to read image.');
+      const msg = err instanceof Error ? err.message : 'Unable to read image.';
+      setLogoError(msg);
+      toast.error('Upload failed', msg);
     }
+  };
+
+  const handleCancelLogoSelection = () => {
+    setPendingLogoFile(null);
+    setPendingLogoPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setRemoveLogoPending(false);
+    setLogoError(null);
+    setLogoBroken(false);
+  };
+
+  const handleRemoveLogo = () => {
+    if (isSupabaseProvider) {
+      if (pendingLogoFile) {
+        handleCancelLogoSelection();
+        return;
+      }
+      setRemoveLogoPending(true);
+      setLogoError(null);
+      toast.info('Logo marked for removal', 'Click "Save changes" to remove the saved logo.');
+      return;
+    }
+    setProfileImage(null);
+  };
+
+  const handleStorePhotoSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    if (!canUpdate) return;
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setStorePhotoError(null);
+    const validationError = validatePharmacyImageFile(file);
+    if (validationError) {
+      setStorePhotoError(validationError);
+      toast.error('Invalid image', validationError);
+      return;
+    }
+
+    if (isSupabaseProvider) {
+      const previewUrl = URL.createObjectURL(file);
+      setStorePhotoPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return previewUrl;
+      });
+      setStorePhotoFile(file);
+      setRemoveStorePhotoPending(false);
+      setStorePhotoBroken(false);
+      toast.info('Store photo preview ready', 'Click "Save changes" to upload and save.');
+      return;
+    }
+
+    try {
+      const dataUrl = await readFileAsDataUrl(file, 3 * 1024 * 1024);
+      setStorePhotoDemoDataUrl(dataUrl);
+      setStorePhotoBroken(false);
+      toast.info('Store photo staged', 'Click "Save changes" to persist this image.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to read image.';
+      setStorePhotoError(msg);
+      toast.error('Upload failed', msg);
+    }
+  };
+
+  const handleCancelStorePhotoSelection = () => {
+    setStorePhotoFile(null);
+    setStorePhotoPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setRemoveStorePhotoPending(false);
+    setStorePhotoError(null);
+    setStorePhotoBroken(false);
+  };
+
+  const handleRemoveStorePhoto = () => {
+    if (isSupabaseProvider) {
+      if (storePhotoFile) {
+        handleCancelStorePhotoSelection();
+        return;
+      }
+      setRemoveStorePhotoPending(true);
+      setStorePhotoError(null);
+      toast.info('Store photo marked for removal', 'Click "Save changes" to remove it.');
+      return;
+    }
+    setStorePhotoDemoDataUrl(null);
   };
 
   const handleSave = async (e: FormEvent) => {
@@ -207,21 +382,108 @@ function ProfileContent() {
     }
 
     setErrors({});
+    setLogoError(null);
+    setStorePhotoError(null);
     setSaving(true);
+
+    const previousLogoPath = activePharmacy.logoPath ?? null;
+    const previousStorePhotoPath = activePharmacy.storePhotoPath ?? null;
+    let newlyUploadedPath: string | null = null;
+    let newlyUploadedStorePath: string | null = null;
+    let currentStage: 'uploading' | 'saving' = 'saving';
+
     try {
+      let nextLogoPath: string | null | undefined = undefined;
+      let nextStorePhotoPath: string | null | undefined = undefined;
+      if (isSupabaseProvider) {
+        if (pendingLogoFile) {
+          currentStage = 'uploading';
+          setUploadStage('uploading');
+          const uploaded = await uploadPharmacyImage(
+            activePharmacyId,
+            'logo',
+            pendingLogoFile,
+          );
+          newlyUploadedPath = uploaded.path;
+          nextLogoPath = uploaded.path;
+        } else if (removeLogoPending) {
+          nextLogoPath = null;
+        }
+
+        if (storePhotoFile) {
+          currentStage = 'uploading';
+          setUploadStage('uploading');
+          const uploadedStore = await uploadCanonicalPharmacyImage(
+            activePharmacyId,
+            'store',
+            storePhotoFile,
+          );
+          newlyUploadedStorePath = uploadedStore.path;
+          nextStorePhotoPath = uploadedStore.path;
+        } else if (removeStorePhotoPending) {
+          nextStorePhotoPath = null;
+        }
+      }
+
+      currentStage = 'saving';
+      setUploadStage('saving');
       const updated = await repositories.pharmacies.updateProfile(
         activePharmacyId,
         {
           ...parsed.data,
           googleMapsUrl: form.googleMapsUrl.trim() || undefined,
           slug: canEditSlug ? parsed.data.slug : activePharmacy.slug,
-          profileImage,
+          ...(isSupabaseProvider
+            ? {
+                ...(nextLogoPath !== undefined ? { logoPath: nextLogoPath } : {}),
+                ...(nextStorePhotoPath !== undefined
+                  ? { storePhotoPath: nextStorePhotoPath }
+                  : {}),
+              }
+            : { profileImage, storePhotoUrl: storePhotoDemoDataUrl }),
         },
         {
           actorRoleId: canEditSlug ? 'super_admin' : 'pharmacy_owner',
           expectedPharmacyId: canEditSlug ? undefined : activePharmacyId,
         },
       );
+
+      // Safe cleanup of replaced/removed Storage objects strictly AFTER DB update succeeds.
+      if (
+        isSupabaseProvider &&
+        previousLogoPath &&
+        nextLogoPath !== undefined &&
+        previousLogoPath !== nextLogoPath
+      ) {
+        const cleanup = await deletePharmacyImage(previousLogoPath);
+        if (!cleanup.ok && cleanup.error) {
+          console.warn('[profile logo cleanup] old object not removed:', cleanup.error);
+        }
+      }
+      if (
+        isSupabaseProvider &&
+        previousStorePhotoPath &&
+        nextStorePhotoPath !== undefined &&
+        previousStorePhotoPath !== nextStorePhotoPath
+      ) {
+        const cleanupStore = await deletePharmacyImage(previousStorePhotoPath);
+        if (!cleanupStore.ok && cleanupStore.error) {
+          console.warn('[store photo cleanup] old object not removed:', cleanupStore.error);
+        }
+      }
+
+      if (isSupabaseProvider && nextStorePhotoPath !== undefined) {
+        setStorePhotoCacheV(Date.now());
+      }
+
+      setPendingLogoFile(null);
+      setPendingLogoPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      setRemoveLogoPending(false);
+      handleCancelStorePhotoSelection();
+
       const diff = diffObjects(
         activePharmacy as unknown as Record<string, unknown>,
         updated as unknown as Record<string, unknown>,
@@ -237,29 +499,76 @@ function ProfileContent() {
         newValue: diff?.newValue ?? null,
       });
       await refreshWorkspace();
-      const unsupportedFields: string[] = [];
-      if (session?.provider === 'supabase') {
-        if (parsed.data.district?.trim()) {
-          unsupportedFields.push('District (column not yet in public.pharmacies)');
-        }
-        if (profileImage?.dataUrl) {
-          unsupportedFields.push('Logo upload (Supabase Storage upload not yet configured)');
-        }
-      }
-      if (unsupportedFields.length > 0) {
+
+      if (isSupabaseProvider && parsed.data.district?.trim()) {
         toast.warning(
           'Supported profile fields saved',
-          `Not saved: ${unsupportedFields.join('; ')}.`,
+          'District is not yet a column in public.pharmacies and was not saved.',
         );
       } else {
-        toast.success('Profile saved', 'Pharmacy details saved successfully.');
+        toast.success('Profile saved', 'Pharmacy details and logo saved successfully.');
       }
     } catch (err) {
-      toast.error('Could not save profile', err instanceof Error ? err.message : 'Error');
+      // If DB update failed after uploading a new logo, clean up the orphan object.
+      if (newlyUploadedPath) {
+        await deletePharmacyImage(newlyUploadedPath);
+      }
+      if (newlyUploadedStorePath && newlyUploadedStorePath !== previousStorePhotoPath) {
+        await deletePharmacyImage(newlyUploadedStorePath);
+      }
+      const message = err instanceof Error ? err.message : 'Unable to save profile.';
+      if (currentStage === 'uploading') {
+        if (storePhotoFile) setStorePhotoError(message);
+        else setLogoError(message);
+      } else if (message.toLowerCase().includes('store_photo_path')) {
+        setStorePhotoError(message);
+      }
+      toast.error('Could not save profile', message);
     } finally {
+      setUploadStage('idle');
       setSaving(false);
     }
   };
+
+  const displayedLogoSrc = logoBroken
+    ? null
+    : isSupabaseProvider
+      ? removeLogoPending
+        ? null
+        : pendingLogoPreviewUrl || activePharmacy.logoUrl || null
+      : profileImage?.dataUrl || null;
+
+  const hasSavedLogo = isSupabaseProvider
+    ? Boolean(activePharmacy.logoPath && activePharmacy.logoUrl)
+    : Boolean(profileImage);
+
+  const hasPendingLogoChange = isSupabaseProvider
+    ? Boolean(pendingLogoFile || removeLogoPending)
+    : false;
+
+  const savedStorePhotoUrl = isSupabaseProvider
+    ? activePharmacy.storePhotoUrl
+      ? storePhotoCacheV
+        ? `${activePharmacy.storePhotoUrl}${activePharmacy.storePhotoUrl.includes('?') ? '&' : '?'}v=${storePhotoCacheV}`
+        : activePharmacy.storePhotoUrl
+      : null
+    : storePhotoDemoDataUrl;
+
+  const displayedStorePhotoSrc = storePhotoBroken
+    ? null
+    : isSupabaseProvider
+      ? removeStorePhotoPending
+        ? null
+        : storePhotoPreviewUrl || savedStorePhotoUrl || null
+      : storePhotoDemoDataUrl || null;
+
+  const hasSavedStorePhoto = isSupabaseProvider
+    ? Boolean(activePharmacy.storePhotoPath && activePharmacy.storePhotoUrl)
+    : Boolean(storePhotoDemoDataUrl);
+
+  const hasPendingStorePhotoChange = isSupabaseProvider
+    ? Boolean(storePhotoFile || removeStorePhotoPending)
+    : false;
 
   const fullFormattedAddress = [
     form.address,
@@ -494,15 +803,16 @@ function ProfileContent() {
               </Field>
             </div>
 
-            {/* Optional Pharmacy Logo / Profile Image */}
-            <div className="rounded-2xl border border-dashed border-[#c8d8d1] bg-[#f8fbf9] p-4">
+            {/* Optional Pharmacy Logo */}
+            <div className="space-y-2 rounded-2xl border border-dashed border-[#c8d8d1] bg-[#f8fbf9] p-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-4">
-                  {profileImage ? (
+                  {displayedLogoSrc ? (
                     <img
-                      src={profileImage.dataUrl}
+                      src={displayedLogoSrc}
                       alt="Pharmacy logo preview"
-                      className="h-16 w-16 rounded-xl border border-[#d5e0db] object-cover"
+                      onError={() => setLogoBroken(true)}
+                      className="h-16 w-16 rounded-xl border border-[#d5e0db] bg-white object-cover"
                     />
                   ) : (
                     <img
@@ -512,32 +822,55 @@ function ProfileContent() {
                     />
                   )}
                   <div>
-                    <div className="text-sm font-semibold text-[#123b33]">
-                      Pharmacy logo / profile image (Optional)
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#123b33]">
+                      <span>Pharmacy logo (Optional)</span>
+                      {pendingLogoFile && <Badge tone="amber">Preview — unsaved</Badge>}
+                      {removeLogoPending && <Badge tone="rose">Removal pending</Badge>}
                     </div>
                     <div className="text-xs text-slate-500">
-                      {profileImage
-                        ? `${profileImage.name} · ${formatFileSize(profileImage.sizeBytes)}`
-                        : 'Optional — PNG, JPG, or WebP up to 900 KB. Default PharmaComply icon shown if omitted.'}
+                      {pendingLogoFile
+                        ? `${pendingLogoFile.name} · ${formatFileSize(pendingLogoFile.size)} · Click "Save changes" to upload.`
+                        : removeLogoPending
+                          ? 'Saved logo will be removed when you click "Save changes".'
+                          : isSupabaseProvider
+                            ? hasSavedLogo
+                              ? 'Saved in Supabase Storage (JPEG, PNG, or WebP, max 3 MB).'
+                              : 'Optional — JPEG, PNG, or WebP up to 3 MB. Default PharmaComply icon shown if omitted.'
+                            : profileImage
+                              ? `${profileImage.name} · ${formatFileSize(profileImage.sizeBytes)}`
+                              : 'Optional — PNG, JPG, or WebP up to 900 KB. Default PharmaComply icon shown if omitted.'}
                     </div>
                   </div>
                 </div>
                 {canUpdate && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#d5e0db] bg-white px-3.5 py-2 text-xs font-semibold text-[#123b33] hover:bg-[#f2f7f5]">
-                      <Upload size={14} /> {profileImage ? 'Replace logo' : 'Upload logo'}
+                      <Upload size={14} />{' '}
+                      {displayedLogoSrc || hasSavedLogo ? 'Replace logo' : 'Upload logo'}
                       <input
                         type="file"
-                        accept="image/png,image/jpeg,image/webp"
+                        accept="image/jpeg,image/png,image/webp"
                         className="hidden"
+                        disabled={saving}
                         onChange={handleImageUpload}
                       />
                     </label>
-                    {profileImage && (
+                    {hasPendingLogoChange && (
+                      <Btn
+                        size="sm"
+                        secondary
+                        disabled={saving}
+                        onClick={handleCancelLogoSelection}
+                      >
+                        Cancel
+                      </Btn>
+                    )}
+                    {!removeLogoPending && (displayedLogoSrc || hasSavedLogo) && (
                       <Btn
                         size="sm"
                         variant="ghost"
-                        onClick={() => setProfileImage(null)}
+                        disabled={saving}
+                        onClick={handleRemoveLogo}
                         className="text-rose-600 hover:bg-rose-50"
                       >
                         <Trash2 size={14} /> Remove
@@ -546,12 +879,116 @@ function ProfileContent() {
                   </div>
                 )}
               </div>
+
+              {uploadStage !== 'idle' && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-brand-700">
+                    <span>
+                      {uploadStage === 'uploading'
+                        ? 'Uploading logo to Supabase Storage...'
+                        : 'Saving pharmacy profile...'}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-brand-100">
+                    <div
+                      className={`h-full rounded-full bg-brand-600 transition-all duration-300 ${
+                        uploadStage === 'uploading' ? 'w-1/2 animate-pulse' : 'w-11/12'
+                      }`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {logoError && (
+                <p className="text-xs font-medium text-rose-600">{logoError}</p>
+              )}
+            </div>
+
+            {/* Store Photograph (Optional) */}
+            <div className="space-y-2 rounded-2xl border border-dashed border-[#c8d8d1] bg-[#f8fbf9] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  {displayedStorePhotoSrc ? (
+                    <img
+                      src={displayedStorePhotoSrc}
+                      alt="Store photograph preview"
+                      onError={() => setStorePhotoBroken(true)}
+                      className="h-16 w-24 shrink-0 rounded-xl border border-[#d5e0db] bg-white object-cover"
+                    />
+                  ) : (
+                    <div className="grid h-16 w-24 shrink-0 place-items-center rounded-xl border border-[#dce6e1] bg-white text-slate-400">
+                      <Store size={22} />
+                    </div>
+                  )}
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#123b33]">
+                      <span>Store Photograph (Optional)</span>
+                      {storePhotoFile && <Badge tone="amber">Preview — unsaved</Badge>}
+                      {removeStorePhotoPending && <Badge tone="rose">Removal pending</Badge>}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {storePhotoFile
+                        ? `${storePhotoFile.name} · ${formatFileSize(storePhotoFile.size)} · Click "Save changes" to upload.`
+                        : removeStorePhotoPending
+                          ? 'Saved store photograph will be removed when you click "Save changes".'
+                          : 'Upload a photograph of your medical store. This image will be displayed on your public pharmacy website.'}
+                    </div>
+                  </div>
+                </div>
+                {canUpdate && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#d5e0db] bg-white px-3.5 py-2 text-xs font-semibold text-[#123b33] hover:bg-[#f2f7f5]">
+                      <Upload size={14} />{' '}
+                      {displayedStorePhotoSrc || hasSavedStorePhoto
+                        ? 'Replace photo'
+                        : 'Upload photo'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        disabled={saving}
+                        onChange={handleStorePhotoSelect}
+                      />
+                    </label>
+                    {hasPendingStorePhotoChange && (
+                      <Btn
+                        size="sm"
+                        secondary
+                        disabled={saving}
+                        onClick={handleCancelStorePhotoSelection}
+                      >
+                        Cancel
+                      </Btn>
+                    )}
+                    {!removeStorePhotoPending &&
+                      (displayedStorePhotoSrc || hasSavedStorePhoto) && (
+                        <Btn
+                          size="sm"
+                          variant="ghost"
+                          disabled={saving}
+                          onClick={handleRemoveStorePhoto}
+                          className="text-rose-600 hover:bg-rose-50"
+                        >
+                          <Trash2 size={14} /> Remove
+                        </Btn>
+                      )}
+                  </div>
+                )}
+              </div>
+
+              {storePhotoError && (
+                <p className="text-xs font-medium text-rose-600">{storePhotoError}</p>
+              )}
             </div>
 
             {canUpdate && (
               <div className="flex justify-end">
                 <Btn type="submit" loading={saving}>
-                  Save changes
+                  {uploadStage === 'uploading'
+                    ? 'Uploading images...'
+                    : uploadStage === 'saving'
+                      ? 'Saving changes...'
+                      : 'Save changes'}
                 </Btn>
               </div>
             )}
@@ -571,13 +1008,23 @@ function ProfileContent() {
             </div>
 
             <div className="overflow-hidden rounded-2xl border border-[#dce6e1] bg-white shadow-sm">
-              <div className="h-28 bg-gradient-to-br from-[#0f342c] via-[#175142] to-brand-600" />
+              <div className="relative h-32 w-full overflow-hidden bg-gradient-to-br from-[#0f342c] via-[#175142] to-brand-600">
+                {displayedStorePhotoSrc && (
+                  <img
+                    src={displayedStorePhotoSrc}
+                    alt={`${form.name || 'Pharmacy'} store photograph`}
+                    onError={() => setStorePhotoBroken(true)}
+                    className="h-full w-full object-cover"
+                  />
+                )}
+              </div>
               <div className="px-6 pb-6">
-                <div className="-mt-11 mb-4 flex items-end gap-4">
-                  {profileImage ? (
+                <div className="relative z-10 -mt-11 mb-4 flex items-end gap-4">
+                  {displayedLogoSrc ? (
                     <img
-                      src={profileImage.dataUrl}
+                      src={displayedLogoSrc}
                       alt={form.name || 'Pharmacy logo'}
+                      onError={() => setLogoBroken(true)}
                       className="h-20 w-20 shrink-0 rounded-2xl border-4 border-white bg-white object-cover shadow-md"
                     />
                   ) : (

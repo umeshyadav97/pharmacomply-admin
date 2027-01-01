@@ -15,6 +15,10 @@ import {
   UserRound,
 } from 'lucide-react';
 import { useWorkspace } from '@/components/auth-provider';
+import {
+  DocumentViewerModal,
+  DocumentViewerTarget,
+} from '@/components/document-viewer-modal';
 import { PermissionGuard } from '@/components/permission-guard';
 import { useToast } from '@/components/toast-provider';
 import {
@@ -30,7 +34,20 @@ import {
   Switch,
   Title,
 } from '@/components/ui';
+import { FEATURES } from '@/lib/features';
 import { repositories } from '@/lib/repositories';
+import {
+  buildPharmacistCertificatePath,
+  deletePrivateDocument,
+  getDocumentFilenameFromPath,
+  uploadPrivateDocument,
+  validatePrivateDocumentFile,
+} from '@/lib/supabase/documents';
+import {
+  deletePharmacyImage,
+  uploadPharmacyImage,
+  validatePharmacyImageFile,
+} from '@/lib/supabase/storage';
 import { DocumentAttachment, Pharmacist } from '@/lib/types';
 import {
   daysUntil,
@@ -82,9 +99,42 @@ function PharmacistsContent() {
   const [editing, setEditing] = useState<Pharmacist | null>(null);
   const [form, setForm] = useState<PharmacistForm>(emptyForm);
   const [photo, setPhoto] = useState<DocumentAttachment | null>(null);
+  const [pendingPhotoFile, setPendingPhotoFile] = useState<File | null>(null);
+  const [pendingPhotoPreviewUrl, setPendingPhotoPreviewUrl] = useState<string | null>(null);
+  const [removePhotoPending, setRemovePhotoPending] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [brokenPhotoIds, setBrokenPhotoIds] = useState<Record<string, boolean>>({});
+  const [uploadStage, setUploadStage] = useState<'idle' | 'uploading' | 'saving'>('idle');
   const [document, setDocument] = useState<DocumentAttachment | null>(null);
+  const [pendingCertFile, setPendingCertFile] = useState<File | null>(null);
+  const [pendingCertPreviewUrl, setPendingCertPreviewUrl] = useState<string | null>(null);
+  const [removeCertPending, setRemoveCertPending] = useState(false);
+  const [certError, setCertError] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [viewerLoading, setViewerLoading] = useState(false);
+  const [viewerError, setViewerError] = useState<string | null>(null);
+  const [viewerDoc, setViewerDoc] = useState<DocumentViewerTarget | null>(null);
+
+  const isSupa = session?.provider === 'supabase';
+
+  useEffect(() => {
+    return () => {
+      if (pendingPhotoPreviewUrl) {
+        URL.revokeObjectURL(pendingPhotoPreviewUrl);
+      }
+    };
+  }, [pendingPhotoPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingCertPreviewUrl) {
+        URL.revokeObjectURL(pendingCertPreviewUrl);
+      }
+    };
+  }, [pendingCertPreviewUrl]);
 
   const [deleteTarget, setDeleteTarget] = useState<Pharmacist | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -110,11 +160,106 @@ function PharmacistsContent() {
 
   const expectedPharmacyId = isRealSuperAdmin ? undefined : (activePharmacyId ?? undefined);
 
+  const clearPendingPhoto = () => {
+    setPendingPhotoFile(null);
+    setPendingPhotoPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setRemovePhotoPending(false);
+    setPhotoError(null);
+  };
+
+  const clearPendingCert = () => {
+    setPendingCertFile(null);
+    setPendingCertPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setRemoveCertPending(false);
+    setCertError(null);
+  };
+
+  const closeViewer = () => {
+    setViewerOpen(false);
+    setViewerLoading(false);
+    setViewerError(null);
+    setViewerDoc(null);
+  };
+
+  const openSavedCertPreview = async (p: Pharmacist) => {
+    if (!isSupa) {
+      if (p.document) setPreviewDoc(p.document);
+      return;
+    }
+    if (!p.certificatePath) return;
+    setViewerOpen(true);
+    setViewerLoading(true);
+    setViewerError(null);
+    setViewerDoc(null);
+    try {
+      const res = await fetch('/api/admin/documents/signed-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entityType: 'pharmacist', entityId: p.id }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        signedUrl?: string;
+        downloadUrl?: string;
+        fileName?: string;
+        mimeType?: string;
+        expiresIn?: number;
+      };
+      if (!res.ok || !body.signedUrl) {
+        throw new Error(body.error || 'Unable to generate secure preview link.');
+      }
+      setViewerDoc({
+        title: `Registration certificate — ${p.fullName}`,
+        subtitle: `Reg. ${p.registrationNumber}`,
+        fileName: body.fileName || getDocumentFilenameFromPath(p.certificatePath),
+        mimeType: body.mimeType || 'application/octet-stream',
+        url: body.signedUrl,
+        downloadUrl: body.downloadUrl,
+        expiresIn: body.expiresIn,
+      });
+    } catch (err) {
+      setViewerError(err instanceof Error ? err.message : 'Unable to preview certificate.');
+    } finally {
+      setViewerLoading(false);
+    }
+  };
+
+  const openPendingCertPreview = () => {
+    if (isSupa) {
+      if (pendingCertFile && pendingCertPreviewUrl) {
+        setViewerError(null);
+        setViewerLoading(false);
+        setViewerDoc({
+          title: `Unsaved preview — ${form.fullName || 'Pharmacist'}`,
+          subtitle: 'Not yet uploaded',
+          fileName: pendingCertFile.name,
+          mimeType: pendingCertFile.type,
+          url: pendingCertPreviewUrl,
+        });
+        setViewerOpen(true);
+        return;
+      }
+      if (editing?.certificatePath) {
+        void openSavedCertPreview(editing);
+      }
+      return;
+    }
+    if (document) setPreviewDoc(document);
+  };
+
   const openAdd = () => {
     setEditing(null);
     setForm({ ...emptyForm, isPrimary: items.length === 0 });
     setPhoto(null);
+    clearPendingPhoto();
     setDocument(null);
+    clearPendingCert();
     setErrors({});
     setModalOpen(true);
   };
@@ -131,14 +276,37 @@ function PharmacistsContent() {
       isPrimary: p.isPrimary,
     });
     setPhoto(p.photo ?? null);
+    clearPendingPhoto();
     setDocument(p.document ?? null);
+    clearPendingCert();
     setErrors({});
     setModalOpen(true);
   };
 
   const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    setPhotoError(null);
+
+    if (isSupa) {
+      const validationErr = validatePharmacyImageFile(file);
+      if (validationErr) {
+        setPhotoError(validationErr);
+        toast.error('Invalid image', validationErr);
+        return;
+      }
+      const previewUrl = URL.createObjectURL(file);
+      setPendingPhotoPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return previewUrl;
+      });
+      setPendingPhotoFile(file);
+      setRemovePhotoPending(false);
+      toast.info('Photo preview ready', 'Save changes to upload this photograph.');
+      return;
+    }
+
     if (!file.type.startsWith('image/')) {
       toast.error('Invalid image', 'Select a PNG, JPG, or WebP photograph.');
       return;
@@ -157,9 +325,43 @@ function PharmacistsContent() {
     }
   };
 
+  const handleRemovePhoto = () => {
+    if (isSupa) {
+      if (pendingPhotoFile) {
+        clearPendingPhoto();
+        return;
+      }
+      setRemovePhotoPending(true);
+      setPhotoError(null);
+      return;
+    }
+    setPhoto(null);
+  };
+
   const handleCertificateUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    setCertError(null);
+
+    if (isSupa) {
+      const err = validatePrivateDocumentFile(file);
+      if (err) {
+        setCertError(err);
+        toast.error('Invalid file', err);
+        return;
+      }
+      const blobUrl = URL.createObjectURL(file);
+      setPendingCertPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return blobUrl;
+      });
+      setPendingCertFile(file);
+      setRemoveCertPending(false);
+      toast.info('Certificate selected', 'Save changes to upload securely.');
+      return;
+    }
+
     if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
       toast.error('Invalid file', 'Upload a PDF or image certificate.');
       return;
@@ -178,6 +380,19 @@ function PharmacistsContent() {
     }
   };
 
+  const handleRemoveCert = () => {
+    if (isSupa) {
+      if (pendingCertFile) {
+        clearPendingCert();
+        return;
+      }
+      setRemoveCertPending(true);
+      setCertError(null);
+      return;
+    }
+    setDocument(null);
+  };
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (!activePharmacyId || !canManage) return;
@@ -189,14 +404,64 @@ function PharmacistsContent() {
       return;
     }
     setErrors({});
+    setPhotoError(null);
     setSaving(true);
+
+    const previousPhotoPath = editing?.photoPath ?? null;
+    const previousCertPath = editing?.certificatePath ?? null;
+    let newlyUploadedPath: string | null = null;
+    let newlyUploadedCertPath: string | null = null;
+    let currentStage: 'uploading' | 'saving' = 'saving';
+
     try {
-      const isSupa = session?.provider === 'supabase';
+      let nextPhotoPath: string | null | undefined = undefined;
+      let nextCertPath: string | null | undefined = undefined;
+      if (isSupa) {
+        if (pendingPhotoFile) {
+          currentStage = 'uploading';
+          setUploadStage('uploading');
+          const uploaded = await uploadPharmacyImage(
+            activePharmacyId,
+            'pharmacists',
+            pendingPhotoFile,
+          );
+          newlyUploadedPath = uploaded.path;
+          nextPhotoPath = uploaded.path;
+        } else if (removePhotoPending) {
+          nextPhotoPath = null;
+        }
+
+        if (editing && pendingCertFile) {
+          currentStage = 'uploading';
+          setUploadStage('uploading');
+          const certTarget = buildPharmacistCertificatePath(
+            activePharmacyId,
+            editing.id,
+            pendingCertFile,
+          );
+          const certUploaded = await uploadPrivateDocument(certTarget, pendingCertFile);
+          newlyUploadedCertPath = certUploaded.path;
+          nextCertPath = certUploaded.path;
+        } else if (editing && removeCertPending) {
+          nextCertPath = null;
+        }
+      }
+
+      currentStage = 'saving';
+      setUploadStage('saving');
       let savedRecord: Pharmacist;
       if (editing) {
         savedRecord = await repositories.pharmacists.update(
           editing.id,
-          { ...parsed.data, photo, document },
+          {
+            ...parsed.data,
+            ...(isSupa
+              ? {
+                  ...(nextPhotoPath !== undefined ? { photoPath: nextPhotoPath } : {}),
+                  ...(nextCertPath !== undefined ? { certificatePath: nextCertPath } : {}),
+                }
+              : { photo, document }),
+          },
           expectedPharmacyId,
         );
         if (!isSupa) {
@@ -213,9 +478,30 @@ function PharmacistsContent() {
         savedRecord = await repositories.pharmacists.create({
           pharmacyId: activePharmacyId,
           ...parsed.data,
-          photo,
-          document,
+          ...(isSupa
+            ? nextPhotoPath !== undefined
+              ? { photoPath: nextPhotoPath }
+              : {}
+            : { photo, document }),
         });
+
+        if (isSupa && pendingCertFile) {
+          currentStage = 'uploading';
+          setUploadStage('uploading');
+          const certTarget = buildPharmacistCertificatePath(
+            activePharmacyId,
+            savedRecord.id,
+            pendingCertFile,
+          );
+          const certUploaded = await uploadPrivateDocument(certTarget, pendingCertFile);
+          newlyUploadedCertPath = certUploaded.path;
+          savedRecord = await repositories.pharmacists.update(
+            savedRecord.id,
+            { certificatePath: certUploaded.path },
+            expectedPharmacyId,
+          );
+        }
+
         if (!isSupa) {
           await logAction({
             pharmacyId: activePharmacyId,
@@ -228,48 +514,58 @@ function PharmacistsContent() {
         }
       }
 
-      const unsaved: string[] = [];
-      if (isSupa) {
-        if (parsed.data.phone?.trim() && savedRecord.phone !== parsed.data.phone.trim()) {
-          unsaved.push('phone (column missing in public.pharmacists)');
+      if (
+        isSupa &&
+        previousPhotoPath &&
+        nextPhotoPath !== undefined &&
+        previousPhotoPath !== nextPhotoPath
+      ) {
+        const cleanup = await deletePharmacyImage(previousPhotoPath);
+        if (!cleanup.ok && cleanup.error) {
+          console.warn('[pharmacist photo cleanup] old object not removed:', cleanup.error);
         }
-        if (
-          parsed.data.email?.trim() &&
-          savedRecord.email.toLowerCase() !== parsed.data.email.trim().toLowerCase()
-        ) {
-          unsaved.push('email (column missing in public.pharmacists)');
-        }
-        if (
-          parsed.data.registrationValidUntil?.trim() &&
-          toDateInputValue(savedRecord.registrationValidUntil) !==
-            parsed.data.registrationValidUntil.trim()
-        ) {
-          unsaved.push('registration validity date (column missing in public.pharmacists)');
-        }
-        if (photo?.dataUrl && photo.dataUrl !== editing?.photo?.dataUrl) {
-          unsaved.push('photograph upload (Storage bucket not configured)');
-        }
-        if (document?.dataUrl && document.dataUrl !== editing?.document?.dataUrl) {
-          unsaved.push('certificate upload (Storage bucket not configured)');
+      }
+      if (
+        isSupa &&
+        previousCertPath &&
+        nextCertPath !== undefined &&
+        previousCertPath !== nextCertPath
+      ) {
+        const certCleanup = await deletePrivateDocument(previousCertPath);
+        if (!certCleanup.ok && certCleanup.error) {
+          console.warn('[pharmacist cert cleanup] old object not removed:', certCleanup.error);
         }
       }
 
-      if (unsaved.length > 0) {
-        toast.warning(
-          editing ? 'Supported pharmacist fields updated' : 'Pharmacist created (partial)',
-          `Not persisted in Supabase yet: ${unsaved.join(', ')}.`,
-        );
-      } else {
-        toast.success(
-          editing ? 'Pharmacist updated' : 'Pharmacist added',
-          savedRecord.fullName,
-        );
-      }
+      clearPendingPhoto();
+      clearPendingCert();
+      setBrokenPhotoIds((prev) => {
+        const next = { ...prev };
+        delete next[savedRecord.id];
+        return next;
+      });
+
+      toast.success(
+        editing ? 'Pharmacist updated' : 'Pharmacist added',
+        savedRecord.fullName,
+      );
       setModalOpen(false);
       await load();
     } catch (err) {
-      toast.error('Save failed', err instanceof Error ? err.message : 'Error');
+      if (newlyUploadedPath) {
+        await deletePharmacyImage(newlyUploadedPath);
+      }
+      if (newlyUploadedCertPath) {
+        await deletePrivateDocument(newlyUploadedCertPath);
+      }
+      const message = err instanceof Error ? err.message : 'Unable to save pharmacist.';
+      if (currentStage === 'uploading') {
+        if (pendingCertFile) setCertError(message);
+        else setPhotoError(message);
+      }
+      toast.error('Save failed', message);
     } finally {
+      setUploadStage('idle');
       setSaving(false);
     }
   };
@@ -371,11 +667,14 @@ function PharmacistsContent() {
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3">
-                      {p.photo ? (
+                      {!brokenPhotoIds[p.id] && (p.photoUrl || p.photo?.dataUrl) ? (
                         <img
-                          src={p.photo.dataUrl}
+                          src={p.photoUrl ?? p.photo?.dataUrl}
                           alt={p.fullName}
-                          className="h-12 w-12 shrink-0 rounded-xl border border-[#d5e0db] object-cover"
+                          onError={() =>
+                            setBrokenPhotoIds((prev) => ({ ...prev, [p.id]: true }))
+                          }
+                          className="h-12 w-12 shrink-0 rounded-xl border border-[#d5e0db] bg-white object-cover"
                         />
                       ) : (
                         <div className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700">
@@ -474,20 +773,33 @@ function PharmacistsContent() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#edf2f0] pt-3 text-xs">
-                  {p.document ? (
+                  {isSupa ? (
+                    p.certificatePath ? (
+                      <button
+                        type="button"
+                        onClick={() => void openSavedCertPreview(p)}
+                        className="inline-flex items-center gap-1.5 font-semibold text-brand-700 hover:underline"
+                      >
+                        <FileText size={14} /> {getDocumentFilenameFromPath(p.certificatePath)}
+                        <Eye size={13} /> Preview
+                      </button>
+                    ) : (
+                      <span className="text-slate-400">No certificate uploaded</span>
+                    )
+                  ) : p.document ? (
                     <button
                       type="button"
                       onClick={() => setPreviewDoc(p.document!)}
                       className="inline-flex items-center gap-1.5 font-semibold text-brand-700 hover:underline"
                     >
                       <FileText size={14} /> {p.document.name}
-                      <Eye size={13} />
+                      <Eye size={13} /> Preview
                     </button>
                   ) : (
                     <span className="text-slate-400">No certificate uploaded</span>
                   )}
                   <span className="text-[11px] text-slate-400">
-                    Photo: {p.photo ? 'Uploaded' : 'Not uploaded'}
+                    Photo: {p.photoUrl || p.photo ? 'Uploaded' : 'Not uploaded'}
                   </span>
                 </div>
               </Card>
@@ -507,7 +819,11 @@ function PharmacistsContent() {
               Cancel
             </Btn>
             <Btn loading={saving} onClick={handleSave}>
-              {editing ? 'Save changes' : 'Add pharmacist'}
+              {uploadStage === 'uploading'
+                ? 'Uploading photo...'
+                : editing
+                  ? 'Save changes'
+                  : 'Add pharmacist'}
             </Btn>
           </>
         }
@@ -564,78 +880,163 @@ function PharmacistsContent() {
           </div>
 
           {/* Photograph upload */}
-          <div className="rounded-xl border border-dashed border-[#c8d8d1] bg-[#f8fbf9] p-3.5 sm:col-span-2">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                {photo ? (
-                  <img
-                    src={photo.dataUrl}
-                    alt="Pharmacist preview"
-                    className="h-11 w-11 rounded-lg border border-[#d5e0db] object-cover"
-                  />
-                ) : (
-                  <div className="grid h-11 w-11 place-items-center rounded-lg bg-brand-100 text-brand-700">
-                    <Camera size={18} />
+          <div className="space-y-2 rounded-xl border border-dashed border-[#c8d8d1] bg-[#f8fbf9] p-3.5 sm:col-span-2">
+            {(() => {
+              const modalPhotoSrc = isSupa
+                ? removePhotoPending
+                  ? null
+                  : pendingPhotoPreviewUrl || editing?.photoUrl || null
+                : photo?.dataUrl || null;
+              const hasSavedPhoto = isSupa
+                ? Boolean(editing?.photoPath && editing?.photoUrl)
+                : Boolean(photo);
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    {modalPhotoSrc ? (
+                      <img
+                        src={modalPhotoSrc}
+                        alt="Pharmacist preview"
+                        className="h-12 w-12 rounded-lg border border-[#d5e0db] bg-white object-cover"
+                      />
+                    ) : (
+                      <div className="grid h-12 w-12 place-items-center rounded-lg bg-brand-100 text-brand-700">
+                        <Camera size={18} />
+                      </div>
+                    )}
+                    <div className="text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <b className="text-[#123b33]">Pharmacist photograph</b>
+                        {pendingPhotoFile && <Badge tone="amber">Preview — unsaved</Badge>}
+                        {removePhotoPending && <Badge tone="rose">Removal pending</Badge>}
+                      </div>
+                      <span className="text-slate-500">
+                        {pendingPhotoFile
+                          ? `${pendingPhotoFile.name} (${formatFileSize(pendingPhotoFile.size)}) · Save to upload.`
+                          : removePhotoPending
+                            ? 'Saved photograph will be removed on save.'
+                            : isSupa
+                              ? hasSavedPhoto
+                                ? 'Saved in Supabase Storage (JPEG, PNG, or WebP, max 3 MB).'
+                                : 'JPEG, PNG, or WebP up to 3 MB'
+                              : photo
+                                ? `${photo.name} (${formatFileSize(photo.sizeBytes)})`
+                                : 'PNG or JPG up to 800 KB'}
+                      </span>
+                    </div>
                   </div>
-                )}
-                <div className="text-xs">
-                  <b className="block text-[#123b33]">Pharmacist photograph</b>
-                  <span className="text-slate-500">
-                    {photo ? `${photo.name} (${formatFileSize(photo.sizeBytes)})` : 'PNG or JPG up to 800 KB'}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#d5e0db] bg-white px-3 py-1.5 text-xs font-semibold text-[#123b33] hover:bg-[#f2f7f5]">
+                      <Upload size={13} />{' '}
+                      {modalPhotoSrc || hasSavedPhoto ? 'Replace' : 'Upload'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        disabled={saving}
+                        onChange={handlePhotoUpload}
+                      />
+                    </label>
+                    {isSupa && (pendingPhotoFile || removePhotoPending) && (
+                      <Btn
+                        size="sm"
+                        secondary
+                        disabled={saving}
+                        onClick={clearPendingPhoto}
+                      >
+                        Cancel
+                      </Btn>
+                    )}
+                    {!removePhotoPending && (modalPhotoSrc || hasSavedPhoto) && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        aria-label="Remove pharmacist photograph"
+                        onClick={handleRemovePhoto}
+                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
                 </div>
+              );
+            })()}
+            {uploadStage === 'uploading' && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-brand-100">
+                <div className="h-full w-1/2 animate-pulse rounded-full bg-brand-600" />
               </div>
-              <div className="flex items-center gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#d5e0db] bg-white px-3 py-1.5 text-xs font-semibold text-[#123b33] hover:bg-[#f2f7f5]">
-                  <Upload size={13} /> {photo ? 'Replace' : 'Upload'}
-                  <input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
-                </label>
-                {photo && (
-                  <button
-                    type="button"
-                    onClick={() => setPhoto(null)}
-                    className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                )}
-              </div>
-            </div>
+            )}
+            {photoError && <p className="text-xs font-medium text-rose-600">{photoError}</p>}
           </div>
 
           {/* Registration Certificate upload */}
-          <div className="rounded-xl border border-dashed border-[#c8d8d1] bg-[#f8fbf9] p-3.5 sm:col-span-2">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs">
-                <b className="block text-[#123b33]">Registration certificate</b>
-                <span className="text-slate-500">
-                  {document
-                    ? `${document.name} (${formatFileSize(document.sizeBytes)})`
-                    : 'PDF, PNG, or JPG up to 1.2 MB'}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#d5e0db] bg-white px-3 py-1.5 text-xs font-semibold text-[#123b33] hover:bg-[#f2f7f5]">
-                  <Upload size={13} /> {document ? 'Replace' : 'Upload'}
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
-                    className="hidden"
-                    onChange={handleCertificateUpload}
-                  />
-                </label>
-                {document && (
-                  <button
-                    type="button"
-                    onClick={() => setDocument(null)}
-                    className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                )}
-              </div>
+          {FEATURES.showPharmacistCertificateUpload && (
+            <div className="space-y-2 rounded-xl border border-dashed border-[#c8d8d1] bg-[#f8fbf9] p-3.5 sm:col-span-2">
+            {(() => {
+              const hasSavedCert = isSupa
+                ? Boolean(editing?.certificatePath)
+                : Boolean(document);
+              const hasActiveCert = isSupa
+                ? !removeCertPending && (Boolean(pendingCertFile) || hasSavedCert)
+                : Boolean(document);
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs">
+                    <b className="block text-[#123b33]">Registration certificate (private)</b>
+                    <span className="text-slate-500">
+                      {pendingCertFile
+                        ? `${pendingCertFile.name} (${formatFileSize(pendingCertFile.size)}) · Save to upload.`
+                        : removeCertPending
+                          ? 'Saved certificate will be removed on save.'
+                          : isSupa
+                            ? editing?.certificatePath
+                              ? `${getDocumentFilenameFromPath(editing.certificatePath)} · Private storage`
+                              : 'PDF, PNG, or JPG up to 5 MB (private storage)'
+                            : document
+                              ? `${document.name} (${formatFileSize(document.sizeBytes)})`
+                              : 'PDF, PNG, or JPG up to 1.2 MB'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hasActiveCert && (
+                      <Btn size="sm" secondary onClick={openPendingCertPreview}>
+                        <Eye size={13} /> Preview
+                      </Btn>
+                    )}
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#d5e0db] bg-white px-3 py-1.5 text-xs font-semibold text-[#123b33] hover:bg-[#f2f7f5]">
+                      <Upload size={13} /> {hasActiveCert ? 'Replace' : 'Upload'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,application/pdf"
+                        className="hidden"
+                        disabled={saving}
+                        onChange={handleCertificateUpload}
+                      />
+                    </label>
+                    {isSupa && (pendingCertFile || removeCertPending) && (
+                      <Btn size="sm" secondary disabled={saving} onClick={clearPendingCert}>
+                        Cancel
+                      </Btn>
+                    )}
+                    {hasActiveCert && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        aria-label="Remove registration certificate"
+                        onClick={handleRemoveCert}
+                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+            {certError && <p className="text-xs font-medium text-rose-600">{certError}</p>}
             </div>
-          </div>
+          )}
         </form>
       </Modal>
 
@@ -647,6 +1048,14 @@ function PharmacistsContent() {
         confirmLabel="Remove"
         loading={deleting}
         message={`Permanently remove "${deleteTarget?.fullName ?? ''}" (${deleteTarget?.registrationNumber ?? ''}) from this pharmacy?`}
+      />
+
+      <DocumentViewerModal
+        open={viewerOpen}
+        onClose={closeViewer}
+        loading={viewerLoading}
+        error={viewerError}
+        document={viewerDoc}
       />
 
       <Modal

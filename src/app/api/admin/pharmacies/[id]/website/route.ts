@@ -14,6 +14,9 @@ interface PharmacyMetaRow {
 
 interface PharmacySettingsRow {
   pharmacy_id: string;
+  public_base_url?: string | null;
+  subdomain?: string | null;
+  custom_domain?: string | null;
   is_published?: boolean | null;
   visibility?: 'public' | 'unlisted' | 'private' | null;
   qr_headline?: string | null;
@@ -49,6 +52,9 @@ function mapPharmacyInfoSection(
   if (!row) return null;
   return {
     publicUrlSlug: slug,
+    publicBaseUrl: row.public_base_url ?? null,
+    subdomain: row.subdomain ?? null,
+    customDomain: row.custom_domain ?? null,
     isPublished: row.is_published ?? status === 'active',
     visibility: row.visibility ?? (status === 'active' ? 'public' : 'private'),
     qrHeadline: row.qr_headline ?? '',

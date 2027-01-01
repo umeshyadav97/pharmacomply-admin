@@ -1,15 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { checkRateLimit, enforceSameOrigin } from '@/lib/security';
+import { getPharmacyImagePublicUrl } from '@/lib/supabase/storage';
 import { requirePharmacyAccess, writeServerAuditLog } from '@/lib/supabase/server';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^[+\d\s()-]{7,20}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PHARMACIST_PHOTO_FILE_RE = /^[a-zA-Z0-9._-]+$/;
+
+function isValidPharmacistPhotoPath(path: string, pharmacyId: string): boolean {
+  const prefix = `${pharmacyId}/pharmacists/`;
+  if (!path.startsWith(prefix)) return false;
+  const filename = path.slice(prefix.length);
+  return Boolean(filename) && !filename.includes('/') && !filename.includes('..') && PHARMACIST_PHOTO_FILE_RE.test(filename);
+}
 
 function mapRow(row: Record<string, unknown>) {
   const rawDate = row.registration_valid_until;
   const validUntil =
     typeof rawDate === 'string' ? rawDate.slice(0, 10) : '';
+  const photoPath =
+    typeof row.photo_path === 'string' && row.photo_path.trim()
+      ? row.photo_path.trim()
+      : null;
   return {
     id: String(row.id),
     pharmacyId: String(row.pharmacy_id),
@@ -23,7 +36,12 @@ function mapRow(row: Record<string, unknown>) {
     status: 'active' as const,
     photo: null,
     document: null,
-    photoPath: typeof row.photo_path === 'string' ? row.photo_path : null,
+    photoPath,
+    photoUrl: getPharmacyImagePublicUrl(photoPath),
+    certificatePath:
+      typeof row.certificate_path === 'string' && row.certificate_path.trim()
+        ? row.certificate_path.trim()
+        : null,
     createdAt: String(row.created_at ?? new Date().toISOString()),
     updatedAt: String(row.updated_at ?? new Date().toISOString()),
   };
@@ -50,6 +68,7 @@ export async function POST(request: NextRequest) {
     email?: string;
     registrationValidUntil?: string;
     isPrimary?: boolean;
+    photoPath?: string | null;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -85,6 +104,18 @@ export async function POST(request: NextRequest) {
   const registrationValidUntil =
     typeof body.registrationValidUntil === 'string' ? body.registrationValidUntil.trim() : '';
   const isPrimary = Boolean(body.isPrimary);
+
+  let photoPath: string | null = null;
+  if (typeof body.photoPath === 'string' && body.photoPath.trim()) {
+    const candidate = body.photoPath.trim();
+    if (!isValidPharmacistPhotoPath(candidate, pharmacyId)) {
+      return NextResponse.json(
+        { error: 'Invalid pharmacist photo path for this pharmacy.' },
+        { status: 400 },
+      );
+    }
+    photoPath = candidate;
+  }
 
   if (!fullName) {
     return NextResponse.json({ error: 'Pharmacist full name is required.' }, { status: 400 });
@@ -139,6 +170,7 @@ export async function POST(request: NextRequest) {
       registration_valid_until: registrationValidUntil || null,
       is_primary: isPrimary,
       is_public: true,
+      photo_path: photoPath,
       updated_at: now,
     })
     .select('*')

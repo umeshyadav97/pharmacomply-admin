@@ -29,6 +29,7 @@ import {
   Textarea,
   Title,
 } from '@/components/ui';
+import { getPharmacyPublicUrl } from '@/lib/public-url';
 import { repositories } from '@/lib/repositories';
 import { Pharmacy, PharmacyType, UserAccount } from '@/lib/types';
 import { formatDate, getLicenseStatus, sanitizeSlugTyping, slugify } from '@/lib/utils';
@@ -445,7 +446,7 @@ function PharmaciesContent() {
                   const owner = owners.find((o) => o.id === p.ownerId || o.pharmacyId === p.id);
                   const lic = getLicenseStatus(p.license.expiryDate);
                   const isSelected = p.id === activePharmacyId;
-                  const publicUrl = `${baseUrl}/${p.slug}`;
+                  const publicUrl = getPharmacyPublicUrl(p);
                   return (
                     <tr key={p.id} className="hover:bg-[#fafcfb]">
                       <td className="px-5 py-3.5">

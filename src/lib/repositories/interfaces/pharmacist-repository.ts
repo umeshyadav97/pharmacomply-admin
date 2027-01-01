@@ -9,6 +9,8 @@ export interface CreatePharmacistInput {
   email: string;
   registrationValidUntil: string;
   isPrimary?: boolean;
+  photoPath?: string | null;
+  certificatePath?: string | null;
   photo?: DocumentAttachment | null;
   document?: DocumentAttachment | null;
 }
