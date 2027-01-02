@@ -147,6 +147,10 @@ export function mapLicenseRow(row: Record<string, unknown>): DrugLicenseRecord {
     pharmacyId: String(row.pharmacy_id),
     licenseNumber: String(row.licence_number ?? row.license_number ?? ''),
     licenseType: String(row.licence_type ?? row.license_type ?? 'Drug Licence'),
+    holderName:
+      typeof row.holder_name === 'string' && row.holder_name.trim()
+        ? row.holder_name.trim()
+        : undefined,
     issueDate: String(row.valid_from ?? row.issue_date ?? ''),
     expiryDate,
     issuingAuthority: String(row.issuing_authority ?? ''),
@@ -194,6 +198,7 @@ export function mapPharmacyRow(
     ? {
         licenseNumber: primaryLic.licenseNumber,
         licenseType: primaryLic.licenseType,
+        holderName: primaryLic.holderName,
         issueDate: primaryLic.issueDate,
         expiryDate: primaryLic.expiryDate,
         issuingAuthority: primaryLic.issuingAuthority,
@@ -241,7 +246,9 @@ export function mapPharmacyRow(
     pharmacyType,
     requiresHospitalPriceDisclosure: Boolean(row.requires_hospital_price_disclosure),
     licenseHolderName:
-      typeof row.licence_holder_name === 'string' ? row.licence_holder_name : undefined,
+      typeof row.licence_holder_name === 'string' && row.licence_holder_name.trim()
+        ? row.licence_holder_name.trim()
+        : primaryLic?.holderName,
     googleMapsUrl:
       typeof row.map_url === 'string'
         ? row.map_url

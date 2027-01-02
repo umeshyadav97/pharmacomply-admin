@@ -4,6 +4,7 @@ export interface CreateDrugLicenseInput {
   pharmacyId: string;
   licenseNumber: string;
   licenseType: string;
+  holderName?: string;
   issuingAuthority: string;
   issueDate: string;
   expiryDate: string;

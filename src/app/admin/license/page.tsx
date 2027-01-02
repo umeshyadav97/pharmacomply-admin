@@ -55,6 +55,7 @@ import { validateDrugLicense } from '@/lib/validation/schemas';
 const emptyLicenseForm = {
   licenseNumber: '',
   licenseType: 'Retail Drug Licence (Form 20)',
+  holderName: '',
   issuingAuthority: '',
   issueDate: '',
   expiryDate: '',
@@ -248,6 +249,7 @@ function LicenseContent() {
     setForm({
       licenseNumber: rec.licenseNumber,
       licenseType: rec.licenseType,
+      holderName: rec.holderName ?? '',
       issuingAuthority: rec.issuingAuthority,
       issueDate: rec.issueDate,
       expiryDate: rec.expiryDate,
@@ -552,6 +554,12 @@ function LicenseContent() {
 
                   <dl className="mt-4 grid gap-2.5 rounded-xl bg-[#f7faf8] p-3.5 text-xs sm:grid-cols-2">
                     <div>
+                      <dt className="text-slate-400">Licence holder</dt>
+                      <dd className="mt-0.5 font-semibold text-[#123b33]">
+                        {rec.holderName || 'Not provided'}
+                      </dd>
+                    </div>
+                    <div>
                       <dt className="text-slate-400">Issuing authority</dt>
                       <dd className="mt-0.5 font-semibold text-[#123b33]">
                         {rec.issuingAuthority || '—'}
@@ -563,7 +571,7 @@ function LicenseContent() {
                         {formatDate(rec.issueDate)} → {formatDate(rec.expiryDate)}
                       </dd>
                     </div>
-                    <div className="sm:col-span-2">
+                    <div>
                       <dt className="text-slate-400">Licensed premises</dt>
                       <dd className="mt-0.5 text-[#123b33]">
                         {rec.licensedPremises || 'Not provided'}
@@ -677,6 +685,18 @@ function LicenseContent() {
             />
           </Field>
           <Field
+            label="Licence holder name"
+            error={errors.holderName}
+            required
+            className="sm:col-span-2"
+          >
+            <Input
+              value={form.holderName}
+              onChange={(e) => setForm((f) => ({ ...f, holderName: e.target.value }))}
+              placeholder="Name of the licence holder"
+            />
+          </Field>
+          <Field
             label="Issuing authority"
             error={errors.issuingAuthority}
             required
@@ -783,6 +803,12 @@ function LicenseContent() {
           <div className="space-y-4 text-xs">
             <dl className="grid gap-3 rounded-xl bg-[#f7faf8] p-4 sm:grid-cols-2">
               <div>
+                <dt className="text-slate-400">Licence holder</dt>
+                <dd className="mt-0.5 font-semibold text-[#123b33]">
+                  {viewTarget.holderName || 'Not provided'}
+                </dd>
+              </div>
+              <div>
                 <dt className="text-slate-400">Issuing authority</dt>
                 <dd className="mt-0.5 font-semibold text-[#123b33]">
                   {viewTarget.issuingAuthority}
@@ -794,7 +820,7 @@ function LicenseContent() {
                   {formatDate(viewTarget.issueDate)} → {formatDate(viewTarget.expiryDate)}
                 </dd>
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <dt className="text-slate-400">Licensed premises</dt>
                 <dd className="mt-0.5 text-[#123b33]">
                   {viewTarget.licensedPremises || 'Not provided'}

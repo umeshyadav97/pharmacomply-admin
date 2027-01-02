@@ -635,6 +635,7 @@ export function validatePharmacyProfile(
 export interface DrugLicenseInput {
   licenseNumber: string;
   licenseType: string;
+  holderName?: string;
   issueDate: string;
   expiryDate: string;
   issuingAuthority: string;
@@ -646,6 +647,9 @@ export function validateDrugLicense(input: DrugLicenseInput): ValidationResult<D
   const errors: Record<string, string> = {};
   if (!isNonEmptyString(input.licenseNumber)) errors.licenseNumber = 'Licence number is required.';
   if (!isNonEmptyString(input.licenseType)) errors.licenseType = 'Licence type is required.';
+  if (!isNonEmptyString(input.holderName)) {
+    errors.holderName = 'Licence holder name is required.';
+  }
   if (!isNonEmptyString(input.issueDate)) errors.issueDate = 'Issue date is required.';
   if (!isNonEmptyString(input.expiryDate)) errors.expiryDate = 'Expiry date is required.';
   if (input.issueDate && input.expiryDate && input.expiryDate < input.issueDate) {
@@ -661,6 +665,7 @@ export function validateDrugLicense(input: DrugLicenseInput): ValidationResult<D
     data: {
       licenseNumber: input.licenseNumber.trim(),
       licenseType: input.licenseType.trim(),
+      holderName: (input.holderName ?? '').trim(),
       issueDate: input.issueDate,
       expiryDate: input.expiryDate,
       issuingAuthority: input.issuingAuthority.trim(),

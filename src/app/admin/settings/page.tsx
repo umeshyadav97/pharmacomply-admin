@@ -513,8 +513,8 @@ function SettingsContent() {
                             <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                               <span>
                                 {lic.licenseType}
-                                {activePharmacy.licenseHolderName
-                                  ? ` · Holder: ${activePharmacy.licenseHolderName}`
+                                {(lic.holderName || activePharmacy.licenseHolderName)
+                                  ? ` · Holder: ${lic.holderName || activePharmacy.licenseHolderName}`
                                   : ''}
                               </span>
                               <span>

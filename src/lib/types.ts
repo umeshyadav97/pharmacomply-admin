@@ -69,6 +69,7 @@ export interface DocumentAttachment {
 export interface DrugLicense {
   licenseNumber: string;
   licenseType: string;
+  holderName?: string;
   issueDate: string;
   expiryDate: string;
   issuingAuthority: string;

@@ -32,6 +32,7 @@ function syncPrimaryPharmacyLicense(pharmacyId: string): void {
       license: {
         licenseNumber: primary.licenseNumber,
         licenseType: primary.licenseType,
+        holderName: primary.holderName,
         issueDate: primary.issueDate,
         expiryDate: primary.expiryDate,
         issuingAuthority: primary.issuingAuthority,
@@ -97,6 +98,7 @@ export class LocalDrugLicenseRepository implements DrugLicenseRepository {
       pharmacyId: input.pharmacyId,
       licenseNumber: input.licenseNumber.trim(),
       licenseType: input.licenseType.trim(),
+      holderName: input.holderName?.trim() || undefined,
       issuingAuthority: input.issuingAuthority.trim(),
       issueDate: input.issueDate,
       expiryDate: input.expiryDate,
@@ -130,6 +132,10 @@ export class LocalDrugLicenseRepository implements DrugLicenseRepository {
       ...patch,
       licenseNumber: patch.licenseNumber?.trim() ?? current.licenseNumber,
       licenseType: patch.licenseType?.trim() ?? current.licenseType,
+      holderName:
+        patch.holderName !== undefined
+          ? patch.holderName.trim() || undefined
+          : current.holderName,
       issuingAuthority: patch.issuingAuthority?.trim() ?? current.issuingAuthority,
       licensedPremises:
         patch.licensedPremises !== undefined

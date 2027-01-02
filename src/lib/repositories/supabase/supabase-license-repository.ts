@@ -42,6 +42,7 @@ export class SupabaseDrugLicenseRepository implements DrugLicenseRepository {
         pharmacy_id: input.pharmacyId,
         licence_number: input.licenseNumber.trim(),
         licence_type: input.licenseType.trim(),
+        holder_name: input.holderName?.trim() || null,
         issuing_authority: input.issuingAuthority.trim(),
         valid_from: input.issueDate || null,
         valid_until: input.expiryDate || null,
@@ -65,6 +66,9 @@ export class SupabaseDrugLicenseRepository implements DrugLicenseRepository {
     const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (patch.licenseNumber !== undefined) updates.licence_number = patch.licenseNumber.trim();
     if (patch.licenseType !== undefined) updates.licence_type = patch.licenseType.trim();
+    if (patch.holderName !== undefined) {
+      updates.holder_name = patch.holderName.trim() || null;
+    }
     if (patch.issuingAuthority !== undefined) {
       updates.issuing_authority = patch.issuingAuthority.trim();
     }
